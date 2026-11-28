@@ -550,9 +550,13 @@ function entryCard(e, opts = {}) {
 }
 
 view("w/today", async () => {
-  const rows = await store.listEntries({ date: today() });
+  // Nov 28: if the list can't load (no signal, or the database refuses), say so simply instead of
+  // "Something went wrong" — the worker took that to mean his entry was lost.
+  let rows = [], listErr = null;
+  try { rows = await store.listEntries({ date: today() }); } catch (e) { listErr = e; }
   const box = el('<div class="stack"></div>');
   box.append(el(`<div class="card"><h2>My entries today</h2><p class="hint">${dayMonthYear(today())}. If it is here, it is saved.</p></div>`));
+  if (listErr) box.append(el('<div class="card"><p><strong>The list can\'t be shown right now.</strong> What you saved is kept: do NOT enter it again. Tell the owner if this stays.</p></div>'));
 
   // Nov 25: still to do today — eggs per group, weigh-in day, candling day.
   try {

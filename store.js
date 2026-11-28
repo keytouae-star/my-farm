@@ -349,7 +349,9 @@ export async function deleteEntry(id) {
 
 export async function listEntries(filter = {}) {
   const user = requireUser(await currentUser());
-  let rows = await need().listEntries(user.role === "owner" ? null : { by: user.uid, sinceMs: Date.now() - 86400000 });
+  let rows = await need().listEntries(user.role === "owner" ? null : { by: user.uid, sinceMs: Date.now() - 23 * 3600000 });
+  // Nov 28: 23 h, not 24 h. The database rule allows the worker the last 24 h by the SERVER clock;
+  // asking for exactly 24 h by the phone clock is refused whenever the phone is a little behind.
   if (user.role !== "owner") {
     const today = localToday();
     rows = rows.filter((e) => e.by === user.uid && e.date === today).map(stripMoney);
