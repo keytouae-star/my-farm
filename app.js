@@ -28,8 +28,10 @@ export function toast(msg) {
   toastEl.textContent = msg;
   toastEl.hidden = false;
   clearTimeout(toast._t);
-  toast._t = setTimeout(() => { toastEl.hidden = true; }, 2600);
+  toast._t = setTimeout(() => { toastEl.hidden = true; }, msg.length > 40 ? 7000 : 2600);
 }
+// Nov 28: an entry kept on the phone (weak signal) that the server later refuses: say so loudly.
+window.addEventListener("farm-write-failed", (ev) => toast("⚠ An entry was NOT saved: " + (ev.detail || "server refused it") + ". Please enter it again."));
 
 export function el(html) {
   const t = document.createElement("template");
@@ -353,7 +355,7 @@ async function entryWarning(e) {
   const n = Number(e.count) || 0;
   if (e.type === "eggs") {
     let hens = 0;
-    try { const s = await store.getSections(); hens = Number((((s.chickens || {}).groups || {})[e.group] || {}).hens) || 0; } catch (_) { /* offline: skip */ }
+    try { const s = await Promise.race([store.getSections(), new Promise((_, no) => setTimeout(() => no(new Error("slow")), 3000))]); hens = Number((((s.chickens || {}).groups || {})[e.group] || {}).hens) || 0; } catch (_) { /* offline: skip */ }
     const d = Math.max(1, Number(e.days) || 1);
     if (hens && e.eggs > hens * d) return d === 1
       ? `Group ${e.group} has ${hens} hen${hens === 1 ? "" : "s"}. ${e.eggs} eggs in one day is too many. If you saved them up, fill in "over how many days".`
@@ -439,27 +441,34 @@ function formScreen(type) {
 
   const msg = el('<p class="hint" aria-live="polite"></p>');
   const save = el(`<button class="btn primary block" type="submit">${src ? "Save the fix" : "Save"}</button>`);
-  form.append(save, msg);
+  // Nov 28: warnings were small grey text under the button, so the worker thought Save did nothing.
+  // Now they sit ABOVE the button in a red box and scroll into view.
+  const showMsg = (text) => {
+    msg.textContent = text;
+    msg.style.cssText = "color:#b00020;background:#fdecec;border:2px solid #d11;border-radius:10px;padding:10px 12px;font-weight:600;font-size:1.05em";
+    msg.scrollIntoView({ behavior: "smooth", block: "center" });
+  };
+  form.append(msg, save);
 
   form.addEventListener("submit", async (ev) => {
     ev.preventDefault();
-    msg.textContent = "";
+    msg.textContent = ""; msg.style.cssText = "";
     const data = {};
     for (const fd of f.fields) {
       if (fd.t === "seg") {
         const v = form.querySelector("#f_" + fd.k).dataset.value;
-        if (!v) return (msg.textContent = "Please choose " + fd.l.toLowerCase());
+        if (!v) return showMsg("Please choose " + fd.l.toLowerCase());
         data[fd.k] = v;
       } else {
         const raw = form.querySelector("#f_" + fd.k).value.trim();
         if (!raw) {
-          if (fd.req) return (msg.textContent = "Please fill in " + fd.l.toLowerCase());
+          if (fd.req) return showMsg("Please fill in " + fd.l.toLowerCase());
           continue;
         }
         data[fd.k] = fd.t === "number" ? Number(raw) : raw;
       }
     }
-    if (!dateInp.value) return (msg.textContent = "Please choose a date");
+    if (!dateInp.value) return showMsg("Please choose a date");
     const entry = { type, ...data, date: dateInp.value, note: noteInp.value.trim() };
     const key = f.fields[0] && SECTION_FOR[type] ? f.fields[0].k : null;
     entry.section = type === "spentBefore" ? data.section : f.section || (key ? SECTION_FOR[type](data[key]) : "farm");
@@ -468,21 +477,24 @@ function formScreen(type) {
     const sig = JSON.stringify(entry);
     if (warn && warnedSig !== sig) {
       warnedSig = sig;
-      msg.textContent = "⚠ " + warn;
+      showMsg("⚠ NOT SAVED YET. " + warn + " If it is right, tap Save anyway.");
       save.textContent = "Save anyway";
       return;
     }
     warnedSig = null;
     try {
       save.disabled = true;
+      save.textContent = "Saving…";
+      let res = null;
       if (src) await store.updateEntry(src.id, entry);
-      else await store.addEntry(entry);
+      else res = await store.addEntry(entry);
       editing = null;
-      toast(src ? "Fixed" : "Saved");
+      toast(src ? "Fixed" : res && res.queued ? "Saved on this phone. It is sent when the signal is back." : "Saved ✓");
       location.hash = me.role === "owner" ? "#/entries" : "#/w/today";
     } catch (e) {
       save.disabled = false;
-      msg.textContent = e.message;
+      save.textContent = src ? "Save the fix" : "Save";
+      showMsg("⚠ NOT SAVED. " + e.message);
     }
   });
 

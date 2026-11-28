@@ -211,8 +211,14 @@ export async function createFirebaseBackend(config) {
       return snap.exists() ? { ...snap.data(), id } : null;
     },
     async addEntry(entry) {
-      const ref = await addDoc(collection(db, "entries"), entry);
-      return { ...entry, id: ref.id };
+      // Nov 28: with a weak signal the server's answer can take minutes, and the Save button
+      // looked dead. The phone keeps the entry and sends it when the signal is back, so stop
+      // waiting after 6 s. If the server later refuses it, the app shows a "Not saved" message.
+      const ref = doc(collection(db, "entries"));
+      const write = setDoc(ref, entry);
+      write.catch((e) => window.dispatchEvent(new CustomEvent("farm-write-failed", { detail: e && e.message })));
+      const done = await Promise.race([write.then(() => "sent"), new Promise((r) => setTimeout(() => r("queued"), 6000))]);
+      return { ...entry, id: ref.id, queued: done === "queued" };
     },
     async updateEntry(id, patch) {
       await updateDoc(doc(db, "entries", id), patch);
