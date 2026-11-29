@@ -354,7 +354,11 @@ export async function listEntries(filter = {}) {
   // asking for exactly 24 h by the phone clock is refused whenever the phone is a little behind.
   if (user.role !== "owner") {
     const today = localToday();
-    rows = rows.filter((e) => e.by === user.uid && e.date === today).map(stripMoney);
+    // Nov 29: his list = what he wrote today (by the time he saved it), whatever date he chose,
+    // plus anything dated today. Before, an entry dated an earlier day vanished from his list,
+    // so he thought it was lost and saved the same sale 3 times.
+    const madeToday = (e) => e.at && localToday(new Date(e.at)) === today;
+    rows = rows.filter((e) => e.by === user.uid && (e.date === today || madeToday(e))).map(stripMoney);
   }
   if (filter.from) rows = rows.filter((e) => e.date >= filter.from);
   if (filter.to) rows = rows.filter((e) => e.date <= filter.to);

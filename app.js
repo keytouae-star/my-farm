@@ -352,6 +352,19 @@ async function entryWarning(e) {
   const t = today();
   if (e.date > t) return "The date is in the future. Is it right?";
   if ((Date.parse(t) - Date.parse(e.date)) / 86400000 > 7) return "The date is more than a week ago. Is it right?";
+  // Nov 29: the same entry saved again within a day (date and note ignored) — usually a repeat by mistake.
+  if (!editing) {
+    try {
+      // Compare the fields both have (the worker's list has no money fields, so price is skipped there).
+      // Sales and purchases: the same one is often saved again with another date. Daily entries
+      // (eggs, a feed bag…) repeat every day, so for them the date must match too.
+      const skip = ["sold", "bought"].includes(e.type) ? ["date", "note", "section", "type"] : ["note", "section", "type"];
+      const same = (x) => { const ks = Object.keys(e).filter((k) => !skip.includes(k) && k in x); return ks.length > 0 && ks.every((k) => String(x[k]) === String(e[k])); };
+      const mine = await Promise.race([store.listEntries(), new Promise((_, no) => setTimeout(() => no(new Error("slow")), 3000))]);
+      const dup = mine.find((x) => x.type === e.type && x.at && Date.now() - Date.parse(x.at) < 86400000 && same(x));
+      if (dup) return `You already saved this at ${timeOf(dup.at)}${dup.date !== e.date ? " (for " + dayMonthYear(dup.date) + ")" : ""}. Look in Today. Save it again only if it is a NEW one.`;
+    } catch (_) { /* offline or slow: skip */ }
+  }
   const n = Number(e.count) || 0;
   if (e.type === "eggs") {
     let hens = 0;
@@ -520,7 +533,7 @@ function entryCard(e, opts = {}) {
       <div class="row" data-actions></div>
     </div>`);
   card.querySelector("h3").textContent = entryTitle(e);
-  card.querySelector(".spread .hint").textContent = timeOf(e.at);
+  card.querySelector(".spread .hint").textContent = (e.date && e.date !== today() ? "for " + dayMonthYear(e.date) + " · " : "") + timeOf(e.at);
   const note = card.querySelector("[data-note]");
   if (e.note) note.textContent = e.note;
   else note.remove();
@@ -553,7 +566,7 @@ view("w/today", async () => {
   // Nov 28: if the list can't load (no signal, or the database refuses), say so simply instead of
   // "Something went wrong" — the worker took that to mean his entry was lost.
   let rows = [], listErr = null;
-  try { rows = await store.listEntries({ date: today() }); } catch (e) { listErr = e; }
+  try { rows = await store.listEntries(); } catch (e) { listErr = e; }
   const box = el('<div class="stack"></div>');
   box.append(el(`<div class="card"><h2>My entries today</h2><p class="hint">${dayMonthYear(today())}. If it is here, it is saved.</p></div>`));
   if (listErr) box.append(el('<div class="card"><p><strong>The list can\'t be shown right now.</strong> What you saved is kept: do NOT enter it again. Tell the owner if this stays.</p></div>'));
@@ -565,7 +578,7 @@ view("w/today", async () => {
     const t = today();
     const todo = [];
     const groups = Object.entries(((secs.chickens || {}).groups) || {}).filter(([, g]) => Number(g.hens) > 0).map(([k]) => k).sort();
-    for (const g of groups) if (!rows.some((e) => e.type === "eggs" && e.group === g)) todo.push(["#/w/add/eggs", "Eggs: group " + g]);
+    for (const g of groups) if (!rows.some((e) => e.type === "eggs" && e.group === g && e.date === t)) todo.push(["#/w/add/eggs", "Eggs: group " + g]);
     if (plan.roosterWeighDue && t >= plan.roosterWeighDue && !rows.some((e) => e.type === "weighed" && e.kind !== "hens")) todo.push(["#/w/add/weighed", "Weigh the 4 young roosters"]);
     if (plan.hensWeighDue && t >= plan.hensWeighDue && !rows.some((e) => e.type === "weighed" && e.kind === "hens")) todo.push(["#/w/add/weighed", "Weigh 3 or 4 hens"]);
     if ((plan.candle || []).some((d) => t >= d && t <= addDays(d, 2)) && !rows.some((e) => e.type === "candled")) todo.push(["#/w/add/candled", "Candling: check the eggs in the incubator"]);
