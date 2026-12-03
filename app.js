@@ -346,6 +346,22 @@ async function addScreen(type) {
   return box;
 }
 
+// Dec 3: "Put the eggs in the incubator" once the oldest saved egg is 6 days old or 40 eggs are saved.
+// The owner's home view saves what it knows (plan.setEggs); the worker's own entries from today are added on top.
+export function setEggsDue(se, rows, t) {
+  if (!se || rows.some((e) => e.type === "incubatorBatch")) return "";
+  const day = (e) => String(e.date).slice(0, 10);
+  const seen = new Set(se.ids || []);
+  const extra = rows.filter((e) => e.type === "eggs" && day(e) > (se.lastSet || "") && !seen.has(e.id));
+  const count = (se.count || 0) + extra.reduce((a, e) => a + (Number(e.eggs) || 0), 0);
+  const first = [se.firstEgg, ...extra.map((e) => addDays(day(e), 1 - (Number(e.days) || 1)))].filter(Boolean).sort()[0];
+  if (!count || !first) return "";
+  const age = Math.round((Date.parse(t) - Date.parse(first)) / 86400000);
+  if (age >= (se.days || 6)) return "Put the eggs in the incubator (oldest egg is " + age + " days old)";
+  if (count >= (se.max || 40)) return "Put the eggs in the incubator (" + count + " eggs saved)";
+  return "";
+}
+
 // Nov 25: catch the common slips before they spoil the numbers. Simple English for the worker.
 let warnedSig = null;
 async function entryWarning(e) {
@@ -407,7 +423,8 @@ function formScreen(type) {
   box.append(head);
 
   const form = el('<form class="card stack" novalidate></form>');
-  for (const fd of f.fields) {
+  const fields = f.fields.filter((fd) => !fd.owner || me.role === "owner");
+  for (const fd of fields) {
     const wrap = el('<div class="field"></div>');
     const id = "f_" + fd.k;
     wrap.append(el(`<label for="${id}">${fd.l}</label>`));
@@ -467,7 +484,7 @@ function formScreen(type) {
     ev.preventDefault();
     msg.textContent = ""; msg.style.cssText = "";
     const data = {};
-    for (const fd of f.fields) {
+    for (const fd of fields) {
       if (fd.t === "seg") {
         const v = form.querySelector("#f_" + fd.k).dataset.value;
         if (!v) return showMsg("Please choose " + fd.l.toLowerCase());
@@ -582,6 +599,8 @@ view("w/today", async () => {
     if (plan.roosterWeighDue && t >= plan.roosterWeighDue && !rows.some((e) => e.type === "weighed" && e.kind !== "hens")) todo.push(["#/w/add/weighed", "Weigh the 4 young roosters"]);
     if (plan.hensWeighDue && t >= plan.hensWeighDue && !rows.some((e) => e.type === "weighed" && e.kind === "hens")) todo.push(["#/w/add/weighed", "Weigh 3 or 4 hens"]);
     if ((plan.candle || []).some((d) => t >= d && t <= addDays(d, 2)) && !rows.some((e) => e.type === "candled")) todo.push(["#/w/add/candled", "Candling: check the eggs in the incubator"]);
+    const se = setEggsDue(plan.setEggs, rows, t);
+    if (se) todo.push(["#/w/add/incubatorBatch", se]);
     const card = el('<div class="card stack"><h3>Still to do today</h3></div>');
     if (!todo.length) card.append(el('<p>✓ All done for today. Thank you!</p>'));
     for (const [href, label] of todo) {
@@ -844,6 +863,7 @@ function feedCard(data, feeds) {
 
 // ---- feed in store, sell now, hens (Nov 25) ----
 
+const SET_EGGS = { days: 6, count: 40 };
 function addDays(iso, n) { return new Date(Date.parse(iso + "T00:00:00Z") + n * 86400000).toISOString().slice(0, 10); }
 
 // One line per feed that was counted: bags left, about how long, and the day to buy by.
@@ -854,7 +874,13 @@ function savePlanForWorker(data) {
   const hw = last((e) => e.type === "weighed" && e.kind === "hens");
   const t = today();
   const candle = [...new Set(data.entries.filter((e) => e.type === "incubatorBatch" && addDays(e.date, 21) >= t).map((e) => addDays(e.date, 7)))].sort();
-  const plan = { roosterWeighDue: rw ? addDays(rw, 14) : "", hensWeighDue: hw ? addDays(hw, 30) : "", candle };
+  // Dec 3: eggs saved since the last batch, so the worker is told to set them by day 6 (or at 40 eggs).
+  const lastSet = last((e) => e.type === "incubatorBatch") || "";
+  const saved = data.entries.filter((e) => e.type === "eggs" && String(e.date).slice(0, 10) > lastSet);
+  const firstEgg = saved.map((e) => addDays(String(e.date).slice(0, 10), 1 - (Number(e.days) || 1))).sort()[0] || "";
+  const setEggs = { lastSet, firstEgg, count: saved.reduce((a, e) => a + (Number(e.eggs) || 0), 0),
+    ids: saved.filter((e) => String(e.date).slice(0, 10) >= addDays(t, -2)).map((e) => e.id), days: SET_EGGS.days, max: SET_EGGS.count };
+  const plan = { roosterWeighDue: rw ? addDays(rw, 14) : "", hensWeighDue: hw ? addDays(hw, 30) : "", candle, setEggs };
   if (JSON.stringify(plan) === JSON.stringify((data.baseSections || {})._plan || null)) return;
   store.saveSections({ _plan: plan }).catch(() => {});
 }
@@ -1277,11 +1303,11 @@ Object.assign(FORMS, {
     { k: "what", l: "What was it", t: "text", req: true },
     { k: "amount", l: "Amount", t: "number", step: "0.01", req: true },
   ] },
-  incubatorBatch: { title: "Incubator batch", icon: "egg", section: "incubators", fields: [
+  incubatorBatch: { title: "Eggs put in the incubator", icon: "egg", section: "incubators", fields: [
     { k: "incubator", l: "Which incubator", t: "select", req: true, opts: [["128", "128 eggs"], ["400", "400 eggs"]] },
     { k: "eggs", l: "How many eggs set", t: "number", req: true },
     { k: "group", l: "Eggs from", t: "seg", opts: GROUPS, req: true },
-    { k: "clear", l: "Clear eggs at candling", t: "number" },
+    { k: "clear", l: "Clear eggs at candling (failed eggs)", t: "number", owner: true },
   ] },
   health: { title: "Health", icon: "cross", section: "", fields: [
     { k: "group", l: "Which group", t: "select", req: true, opts: [["A", "Group A"], ["B", "Group B"], ["C", "Group C"], ["chicks", "Chicks"], ["pigeons", "Pigeons"], ["rabbits", "Rabbits"]] },
