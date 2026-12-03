@@ -1046,6 +1046,7 @@ view("section", async (id) => {
   if (feeds.length) box.append(feedCard(data, feeds));
   if (id === "chicks") box.append(sellCard(data));
   if (id === "chickens") box.append(hensCard(data));
+  if (id === "incubators") box.append(el('<a class="btn block todo" href="#/incubators">Candling and hatch dates, batches →</a>'));
 
   const recent = data.entries.filter((e) => (e.section || "farm") === id).slice(0, 8);
   const list = el('<div class="card stack"><h3>Recent entries</h3></div>');
