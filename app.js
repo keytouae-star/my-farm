@@ -237,10 +237,10 @@ export const FORMS = {
     { k: "count", l: "How many", t: "number", req: true },
   ] },
   moved: { title: "Moved to next stage", icon: "move", section: "chicks", fields: [
-    { k: "from", l: "From", t: "seg", opts: [["starter", "Starter"], ["grower", "Grower"], ["youngPigeons", "Young pigeons"]], req: true },
-    { k: "to", l: "To", t: "seg", opts: [["grower", "Grower"], ["grown", "Grown"], ["flying", "Flying"]], req: true },
-    { k: "males", l: "How many male", t: "number" },
-    { k: "females", l: "How many female", t: "number" },
+    { k: "from", l: "From", t: "seg", opts: [["starter", "Baby chicks"], ["grower", "Medium chickens"], ["youngPigeons", "Young pigeons"]], req: true },
+    { k: "to", l: "To", t: "seg", opts: [["grower", "Medium chickens"], ["grown", "Grown chickens"], ["flying", "Flying pigeons"]], req: true },
+    { k: "males", l: "Grown chickens: how many male (roosters)", t: "number" },
+    { k: "females", l: "Grown chickens: how many female (hens)", t: "number" },
   ] },
   died: { title: "Died", icon: "cross", section: "", fields: [
     { k: "what", l: "Which animal", t: "select", opts: [["A", "Group A"], ["B", "Group B"], ["C", "Group C"], ["chicks", "Chicks"], ["pigeons", "Pigeons"], ["rabbits", "Rabbits"], ["tilapia", "Tilapia"]], req: true },
@@ -925,7 +925,7 @@ function countLines(id, sec) {
     const r = v.roosters || 0, h = v.hens || 0;
     return "Group " + g + ": " + r + " rooster" + (r === 1 ? "" : "s") + ", " + h + " hen" + (h === 1 ? "" : "s");
   });
-  if (id === "chicks") return ["Starter: " + (sec.starter || 0), "Grower: " + (sec.grower || 0), "Males: " + (sec.males || 0), "Females: " + (sec.females || 0)];
+  if (id === "chicks") return ["Baby chicks: " + (sec.starter || 0), "Medium chickens: " + (sec.grower || 0), "Grown roosters: " + (sec.males || 0), "Grown hens: " + (sec.females || 0)];
   if (id === "pigeons") return ["Males: " + (sec.males || 0), "Females: " + (sec.females || 0), "Young: " + (sec.young || 0), "Flying: " + (sec.flying || 0)];
   if (id === "rabbits") return ["Males: " + (sec.males || 0), "Females: " + (sec.females || 0), "Young: " + (sec.young || 0)];
   if (id === "tilapia") return ["Ponds: " + (sec.ponds || 0)];
