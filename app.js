@@ -787,7 +787,7 @@ view("home", async () => {
       try { await downloadExcel(); toast("Backup saved. Put the file in Google Drive."); render(); }
       catch (e) { toast(e.message); btn.disabled = false; }
     });
-    backup.append(el('<p class="hint">Once a week: save it, then put the file in Google Drive.</p>'), btn);
+    backup.append(el('<p class="hint">Once a week: tap Share backup, then Drive. Or save it and put the file in Google Drive.</p>'), shareButton(() => render()), btn);
   }
   box.append(backup);
 
@@ -1319,7 +1319,7 @@ view("settings", async () => {
       excel.disabled = false;
     }
   });
-  tools.append(excel, el('<p class="hint">Every entry plus monthly totals per section. Save one to Google Drive on the 1st of each month.</p>'));
+  tools.append(shareButton(), excel, el('<p class="hint">Every entry plus monthly totals per section. Share backup → Drive saves it in Google Drive. Do it every week.</p>'));
   if (typeof Notification !== "undefined") {
     const state = Notification.permission === "granted" ? "Phone reminders are on." : "Phone reminders are off. They only arrive when you open the app.";
     const notify = el('<button class="btn block" type="button">Turn on phone reminders</button>');
@@ -1705,7 +1705,50 @@ async function loadXLSX() {
   return window.XLSX;
 }
 
-async function downloadExcel() {
+// Dec 4: "Share backup" opens the phone's share menu (Drive, WhatsApp, email…) with the Excel file.
+// Building the file can take longer than the browser allows for a share, so a ready file is kept
+// for a minute and a second tap shares it at once.
+let readyShare = null;
+async function shareFile(XLSX, wb) {
+  const name = "my-farm-" + today() + ".xlsx";
+  const buf = XLSX.write(wb, { bookType: "xlsx", type: "array" });
+  const file = new File([buf], name, { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+  if (!(navigator.canShare && navigator.canShare({ files: [file] }))) {
+    XLSX.writeFile(wb, name);
+    await store.saveSettings({ lastBackupAt: Date.now() });
+    return "downloaded";
+  }
+  readyShare = { file, at: Date.now() };
+  return sendShare();
+}
+async function sendShare() {
+  try {
+    await navigator.share({ files: [readyShare.file], title: "My Farm backup" });
+  } catch (e) {
+    if (e && e.name === "AbortError") return "cancelled";
+    if (e && e.name === "NotAllowedError") return "again";
+    throw e;
+  }
+  readyShare = null;
+  await store.saveSettings({ lastBackupAt: Date.now() });
+  return "shared";
+}
+async function shareBackup() {
+  const r = readyShare && Date.now() - readyShare.at < 60000 ? await sendShare() : await downloadExcel({ share: true });
+  const say = { shared: "Backup sent. Check it is in Google Drive.", downloaded: "This phone can't share files: the backup was downloaded. Put it in Google Drive.", again: "The file is ready. Tap Share backup again.", cancelled: "Not sent." };
+  return say[r] || "";
+}
+function shareButton(after) {
+  const b = el('<button class="btn block" type="button">Share backup (Google Drive)</button>');
+  b.addEventListener("click", async () => {
+    b.disabled = true;
+    try { toast(await shareBackup()); if (after) after(); } catch (e) { toast(e.message); }
+    finally { b.disabled = false; }
+  });
+  return b;
+}
+
+async function downloadExcel(opts = {}) {
   const data = await loadAll();
   const XLSX = await loadXLSX();
   const wb = XLSX.utils.book_new();
@@ -1738,6 +1781,7 @@ async function downloadExcel() {
   XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(flat(data.sections).filter(([k]) => !k.endsWith(".name") && !k.startsWith("_"))
     .map(([k, v]) => ({ Count: k, "Now (live)": v, "At last setup": base[k] ?? "" }))), "Counts");
   XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(flat(data.settings).map(([k, v]) => ({ Setting: k, Value: Array.isArray(v) ? JSON.stringify(v) : v }))), "Settings");
+  if (opts.share) return shareFile(XLSX, wb);
   XLSX.writeFile(wb, "my-farm-" + today() + ".xlsx");
   await store.saveSettings({ lastBackupAt: Date.now() });
 }
