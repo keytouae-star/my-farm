@@ -384,6 +384,17 @@ async function entryWarning(e) {
       if (dup) return `You already saved this at ${timeOf(dup.at)}${dup.date !== e.date ? " (for " + dayMonthYear(dup.date) + ")" : ""}. Look in Today. Save it again only if it is a NEW one.`;
     } catch (_) { /* offline or slow: skip */ }
   }
+  if (e.type === "incubatorBatch" && !editing) {
+    try {
+      const s = await Promise.race([store.getSections(), new Promise((_, no) => setTimeout(() => no(new Error("slow")), 3000))]);
+      const inside = (((s._plan || {}).inNow) || {})[e.incubator || "128"];
+      if (inside && inside.eggs && inside.hatch > e.date) {
+        const room = (Number(e.incubator) || 128) - inside.eggs;
+        if (Number(e.eggs) > room) return `The ${e.incubator} incubator still has ${inside.eggs} eggs in it. Only ${room} more fit.`;
+        return `The ${e.incubator} incubator still has ${inside.eggs} eggs in it (they hatch ${dayMonthYear(inside.hatch)}). Did the owner say to add more now?`;
+      }
+    } catch (_) { /* offline: skip */ }
+  }
   const n = Number(e.count) || 0;
   if (e.type === "eggs") {
     let hens = 0;
@@ -521,6 +532,7 @@ function formScreen(type) {
       let res = null;
       if (src) await store.updateEntry(src.id, entry);
       else res = await store.addEntry(entry);
+      if (type === "candled") try { localStorage.setItem("myfarm-lastCandled", String(entry.date || today()).slice(0, 10)); } catch (_) {}
       if (type === "incubatorBatch") try { localStorage.setItem("myfarm-lastSet", String(entry.date || today()).slice(0, 10)); } catch (_) {}
       editing = null;
       toast(src ? "Fixed" : res && res.queued ? "Saved on this phone. It is sent when the signal is back." : "Saved ✓");
@@ -602,7 +614,9 @@ view("w/today", async () => {
     for (const g of groups) if (!rows.some((e) => e.type === "eggs" && e.group === g && e.date === t)) todo.push(["#/w/add/eggs", "Eggs: group " + g]);
     if (plan.roosterWeighDue && t >= plan.roosterWeighDue && !rows.some((e) => e.type === "weighed" && e.kind !== "hens")) todo.push(["#/w/add/weighed", "Weigh the 4 young roosters"]);
     if (plan.hensWeighDue && t >= plan.hensWeighDue && !rows.some((e) => e.type === "weighed" && e.kind === "hens")) todo.push(["#/w/add/weighed", "Weigh 3 or 4 hens"]);
-    if ((plan.candle || []).some((d) => t >= d && t <= addDays(d, 2)) && !rows.some((e) => e.type === "candled")) todo.push(["#/w/add/candled", "Candling: check the eggs in the incubator"]);
+    let localCandled = "";
+    try { localCandled = localStorage.getItem("myfarm-lastCandled") || ""; } catch (_) {}
+    if ((plan.candle || []).some((d) => t >= d && t <= addDays(d, 6) && localCandled < d) && !rows.some((e) => e.type === "candled")) todo.push(["#/w/add/candled", "Candling: check the eggs in the incubator"]);
     let localSet = "";
     try { localSet = localStorage.getItem("myfarm-lastSet") || ""; } catch (_) {}
     const se = setEggsDue(plan.setEggs, rows, t, localSet);
@@ -879,14 +893,25 @@ function savePlanForWorker(data) {
   const rw = last((e) => e.type === "weighed" && e.kind !== "hens");
   const hw = last((e) => e.type === "weighed" && e.kind === "hens");
   const t = today();
-  const candle = [...new Set(data.entries.filter((e) => e.type === "incubatorBatch" && addDays(e.date, 21) >= t).map((e) => addDays(e.date, 7)))].sort();
+  // Dec 3: candling days 7 and 14 for every batch still inside, until they are recorded.
+  const active = data.entries.filter((e) => e.type === "incubatorBatch" && addDays(String(e.date).slice(0, 10), 21) >= t);
+  const candle = [...new Set(active.flatMap((e) => calc.incubatorSteps(data.entries, String(e.date).slice(0, 10))
+    .filter((x) => (x.day === 7 || x.day === 14) && !x.done).map((x) => x.date)))].sort();
+  const inNow = {};
+  for (const e of active) {
+    const k = e.incubator || "128";
+    inNow[k] = inNow[k] || { eggs: 0, hatch: "" };
+    inNow[k].eggs += Number(e.eggs) || 0;
+    const h = addDays(String(e.date).slice(0, 10), 21);
+    if (!inNow[k].hatch || h > inNow[k].hatch) inNow[k].hatch = h;
+  }
   // Dec 3: eggs saved since the last batch, so the worker is told to set them by day 6 (or at 40 eggs).
   const lastSet = last((e) => e.type === "incubatorBatch") || "";
   const saved = data.entries.filter((e) => e.type === "eggs" && String(e.date).slice(0, 10) > lastSet);
   const firstEgg = saved.map((e) => addDays(String(e.date).slice(0, 10), 1 - (Number(e.days) || 1))).sort()[0] || "";
   const setEggs = { lastSet, firstEgg, count: saved.reduce((a, e) => a + (Number(e.eggs) || 0), 0),
     ids: saved.filter((e) => String(e.date).slice(0, 10) >= addDays(t, -2)).map((e) => e.id), days: SET_EGGS.days, max: SET_EGGS.count };
-  const plan = { roosterWeighDue: rw ? addDays(rw, 14) : "", hensWeighDue: hw ? addDays(hw, 30) : "", candle, setEggs };
+  const plan = { roosterWeighDue: rw ? addDays(rw, 14) : "", hensWeighDue: hw ? addDays(hw, 30) : "", candle, setEggs, inNow };
   if (JSON.stringify(plan) === JSON.stringify((data.baseSections || {})._plan || null)) return;
   store.saveSections({ _plan: plan }).catch(() => {});
 }
@@ -1485,6 +1510,25 @@ view("incubators", async () => {
   counts.append(el(`<p class="hint">400 incubator: ${sec.running400 ? sec.running400 + " eggs in it now" : "not in use (on hold)"}</p>`));
   counts.append(el(`<p class="hint">Electricity share this month: ${money(electric)}</p>`));
   box.append(counts);
+
+  // Dec 3: the dates for every batch still inside (and one week after hatch), always shown.
+  const setDays = [...new Set(data.entries.filter((e) => e.type === "incubatorBatch").map((e) => String(e.date).slice(0, 10)))]
+    .filter((d) => addDays(d, 28) >= today()).sort();
+  if (setDays.length) {
+    const dates = el('<div class="card stack"><h3>Dates</h3></div>');
+    for (const d of setDays) {
+      const eggs = data.entries.filter((e) => e.type === "incubatorBatch" && String(e.date).slice(0, 10) === d).reduce((a, e) => a + (Number(e.eggs) || 0), 0);
+      dates.append(el(`<p><strong>Eggs set ${dayMonthYear(d)}</strong> · ${eggs} eggs</p>`));
+      for (const st of calc.incubatorSteps(data.entries, d)) {
+        const left = Math.round((Date.parse(st.date) - Date.parse(today())) / 86400000);
+        const state = st.done ? "✓ done" : left > 0 ? "in " + left + " day" + (left === 1 ? "" : "s") : left === 0 ? "today" : st.done === false ? "late, do it now" : "passed";
+        const badge = st.done ? "keep" : left <= 0 && st.done === false ? "drop" : "watch";
+        dates.append(el(`<p class="spread"><span>${st.label} · day ${st.day} · ${dayMonthYear(st.date)}</span><span class="badge ${badge}">${state}</span></p>`));
+      }
+    }
+    dates.append(el('<p class="hint">Candling: count the clear (failed) eggs and take them out. Candling 1: Fix the batch. Candling 2: Add entry → Candling.</p>'));
+    box.append(dates);
+  }
 
   const batches = data.entries.filter((e) => e.type === "incubatorBatch");
   const batchCard = el('<div class="card stack"><h3>Batches</h3></div>');
