@@ -221,6 +221,22 @@ window.addEventListener("hashchange", () => { if (booted) render(); });
 const GROUPS = [["A", "Group A"], ["B", "Group B"], ["C", "Group C"]];
 const FEEDS = [["starter", "Starter"], ["grower", "Grower"], ["layer", "Layer"]];
 
+// [value, label, from, to, section]
+const MOVES = [
+  ["starter-grower", "Baby chicks → Medium chickens", "starter", "grower", "chicks"],
+  ["grower-grown", "Medium chickens → Grown chickens", "grower", "grown", "chicks"],
+  ["young-flying", "Young pigeons → Flying pigeons", "youngPigeons", "flying", "pigeons"],
+];
+// Old move entries (From/To boxes) shown in the new form.
+function legacyMove(e) {
+  if (!e || e.type !== "moved" || e.move) return e;
+  const m = MOVES.find((x) => x[2] === e.from && x[3] === e.to);
+  if (!m) return e;
+  const out = { ...e, move: m[0] };
+  if (m[0] !== "grower-grown" && e.count == null) out.count = (Number(e.males) || 0) + (Number(e.females) || 0);
+  return out;
+}
+
 export const FORMS = {
   eggs: { title: "Eggs collected", icon: "egg", section: "chickens", fields: [
     { k: "group", l: "Which group", t: "seg", opts: GROUPS, req: true },
@@ -236,11 +252,12 @@ export const FORMS = {
     { k: "kind", l: "What was born", t: "seg", opts: [["chicks", "Chick batch"], ["rabbits", "Rabbit litter"], ["pigeons", "Young pigeons"]], req: true },
     { k: "count", l: "How many", t: "number", req: true },
   ] },
+  // Dec 3: one choice of 3 moves; only the boxes that fit are shown. Saved with from/to as before.
   moved: { title: "Moved to next stage", icon: "move", section: "chicks", fields: [
-    { k: "from", l: "From", t: "seg", opts: [["starter", "Baby chicks"], ["grower", "Medium chickens"], ["youngPigeons", "Young pigeons"]], req: true },
-    { k: "to", l: "To", t: "seg", opts: [["grower", "Medium chickens"], ["grown", "Grown chickens"], ["flying", "Flying pigeons"]], req: true },
-    { k: "males", l: "Grown chickens: how many male (roosters)", t: "number" },
-    { k: "females", l: "Grown chickens: how many female (hens)", t: "number" },
+    { k: "move", l: "Which move", t: "seg", opts: MOVES.map((m) => [m[0], m[1]]), req: true },
+    { k: "count", l: "How many", t: "number", req: true, show: { k: "move", in: ["starter-grower", "young-flying"] } },
+    { k: "males", l: "How many roosters (male)", t: "number", show: { k: "move", in: ["grower-grown"] } },
+    { k: "females", l: "How many hens (female)", t: "number", show: { k: "move", in: ["grower-grown"] } },
   ] },
   died: { title: "Died", icon: "cross", section: "", fields: [
     { k: "what", l: "Which animal", t: "select", opts: [["A", "Group A"], ["B", "Group B"], ["C", "Group C"], ["chicks", "Chicks"], ["pigeons", "Pigeons"], ["rabbits", "Rabbits"], ["tilapia", "Tilapia"]], req: true },
@@ -294,7 +311,11 @@ export function entryTitle(e) {
     case "eggs": return name + ": " + e.eggs + " eggs, group " + e.group + (Number(e.days) > 1 ? ", over " + e.days + " days" : "");
     case "figs": return name + ": " + e.kg + " kg (" + optLabel(FORMS.figs.fields[1].opts, e.quality) + ")";
     case "born": return name + ": " + e.count + " " + optLabel(FORMS.born.fields[0].opts, e.kind).toLowerCase();
-    case "moved": return name + ": " + optLabel(FORMS.moved.fields[0].opts, e.from) + " to " + optLabel(FORMS.moved.fields[1].opts, e.to) + (e.males || e.females ? ", " + (e.males || 0) + " male " + (e.females || 0) + " female" : "");
+    case "moved": {
+      const m = MOVES.find((x) => x[0] === e.move || (x[2] === e.from && x[3] === e.to));
+      const what = m ? m[1] : (e.from + " → " + e.to);
+      return name + ": " + what + (e.to === "grown" ? ", " + (e.males || 0) + " roosters, " + (e.females || 0) + " hens" : ", " + (Number(e.count) || (Number(e.males) || 0) + (Number(e.females) || 0)));
+    }
     case "died": return name + ": " + e.count + " " + optLabel(FORMS.died.fields[0].opts, e.what);
     case "weighed": return name + (e.kind === "hens" ? " (hens)" : " (young roosters)") + ": " + [e.w1, e.w2, e.w3, e.w4].filter((x) => x).join(", ") + " kg";
     case "candled": return name + ": group " + e.group + ", " + e.clear + " clear eggs";
@@ -438,20 +459,28 @@ function formScreen(type) {
 
   const form = el('<form class="card stack" novalidate></form>');
   const fields = f.fields.filter((fd) => !fd.owner || me.role === "owner");
+  const srcV = legacyMove(src);
+  // Fields with show: {k, in} appear only when that choice is picked.
+  const applyShow = () => form.querySelectorAll("[data-show-k]").forEach((w) => {
+    const v = (form.querySelector("#f_" + w.dataset.showK) || {}).dataset?.value || "";
+    w.hidden = !w.dataset.showIn.split(",").includes(v);
+  });
   for (const fd of fields) {
     const wrap = el('<div class="field"></div>');
+    if (fd.show) { wrap.dataset.showK = fd.show.k; wrap.dataset.showIn = fd.show.in.join(","); }
     const id = "f_" + fd.k;
     wrap.append(el(`<label for="${id}">${fd.l}</label>`));
     if (fd.t === "seg") {
       const seg = el('<div class="seg" role="group"></div>');
       seg.id = id;
-      seg.dataset.value = src && src[fd.k] != null ? src[fd.k] : "";
+      seg.dataset.value = srcV && srcV[fd.k] != null ? srcV[fd.k] : "";
       for (const [v, l] of fd.opts) {
         const b = el(`<button type="button" data-v="${v}">${l}</button>`);
         if (String(seg.dataset.value) === String(v)) b.setAttribute("aria-pressed", "true");
         b.addEventListener("click", () => {
           seg.dataset.value = v;
           seg.querySelectorAll("button").forEach((x) => x.setAttribute("aria-pressed", String(x.dataset.v === v)));
+          applyShow();
         });
         seg.append(b);
       }
@@ -467,11 +496,12 @@ function formScreen(type) {
       wrap.append(sel);
     } else {
       const inp = el(`<input class="input" id="${id}" type="${fd.t}" ${fd.step ? `step="${fd.step}"` : ""} ${fd.t === "number" ? 'inputmode="decimal" min="0"' : ""}>`);
-      if (src && src[fd.k] != null) inp.value = src[fd.k];
+      if (srcV && srcV[fd.k] != null) inp.value = srcV[fd.k];
       wrap.append(inp);
     }
     form.append(wrap);
   }
+  applyShow();
   const dateWrap = el('<div class="field"><label for="f_date">Date</label></div>');
   const dateInp = el('<input class="input" id="f_date" type="date">');
   dateInp.value = src ? src.date : today();
@@ -499,8 +529,10 @@ function formScreen(type) {
     msg.textContent = ""; msg.style.cssText = "";
     const data = {};
     for (const fd of fields) {
+      const box = form.querySelector("#f_" + fd.k);
+      if (box && box.closest(".field") && box.closest(".field").hidden) continue;
       if (fd.t === "seg") {
-        const v = form.querySelector("#f_" + fd.k).dataset.value;
+        const v = box.dataset.value;
         if (!v) return showMsg("Please choose " + fd.l.toLowerCase());
         data[fd.k] = v;
       } else {
@@ -513,9 +545,15 @@ function formScreen(type) {
       }
     }
     if (!dateInp.value) return showMsg("Please choose a date");
+    if (type === "moved") {
+      const m = MOVES.find((x) => x[0] === data.move);
+      if (m) { data.from = m[2]; data.to = m[3]; }
+      if (data.move === "grower-grown" && !(data.males || data.females)) return showMsg("Please fill in how many roosters or hens");
+    }
     const entry = { type, ...data, date: dateInp.value, note: noteInp.value.trim() };
     const key = f.fields[0] && SECTION_FOR[type] ? f.fields[0].k : null;
     entry.section = type === "spentBefore" ? data.section : f.section || (key ? SECTION_FOR[type](data[key]) : "farm");
+    if (type === "moved") { const m = MOVES.find((x) => x[0] === data.move); if (m) entry.section = m[4]; }
     // Likely typo? Say so once; a second tap on "Save anyway" saves it as it is.
     const warn = await entryWarning(entry);
     const sig = JSON.stringify(entry);

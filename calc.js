@@ -270,7 +270,8 @@ export function liveCounts({ sections = {}, entries = [], sinceMs = null }) {
       if (e.kind === "rabbits") add("rabbits", "young", count);
       if (e.kind === "pigeons") add("pigeons", "young", count);
     } else if (e.type === "moved") {
-      const males = n(e.males), females = n(e.females), moved = males + females;
+      // Dec 3: baby chick and pigeon moves have one "How many" box (count); grown chickens give roosters + hens.
+      const males = n(e.males), females = n(e.females), moved = e.to === "grown" ? males + females : (n(e.count) || males + females);
       const from = { starter: [ch, "starter"], grower: [ch, "grower"], youngPigeons: [pg, "young"] }[e.from];
       if (from) take([from], moved);
       if (e.to === "grower") add("chicks", "grower", moved);
