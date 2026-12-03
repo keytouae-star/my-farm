@@ -348,13 +348,16 @@ async function addScreen(type) {
 
 // Dec 3: "Put the eggs in the incubator" once the oldest saved egg is 6 days old or 40 eggs are saved.
 // The owner's home view saves what it knows (plan.setEggs); the worker's own entries from today are added on top.
-export function setEggsDue(se, rows, t) {
+export function setEggsDue(se, rows, t, localSet = "") {
   if (!se || rows.some((e) => e.type === "incubatorBatch")) return "";
   const day = (e) => String(e.date).slice(0, 10);
-  const seen = new Set(se.ids || []);
-  const extra = rows.filter((e) => e.type === "eggs" && day(e) > (se.lastSet || "") && !seen.has(e.id));
-  const count = (se.count || 0) + extra.reduce((a, e) => a + (Number(e.eggs) || 0), 0);
-  const first = [se.firstEgg, ...extra.map((e) => addDays(day(e), 1 - (Number(e.days) || 1)))].filter(Boolean).sort()[0];
+  // A batch this phone saved after the owner last opened the app starts a fresh count.
+  const lastSet = [se.lastSet || "", localSet || ""].sort().pop();
+  const base = lastSet === (se.lastSet || "") ? se : { count: 0, firstEgg: "", ids: [] };
+  const seen = new Set(base.ids || []);
+  const extra = rows.filter((e) => e.type === "eggs" && day(e) > lastSet && !seen.has(e.id));
+  const count = (base.count || 0) + extra.reduce((a, e) => a + (Number(e.eggs) || 0), 0);
+  const first = [base.firstEgg, ...extra.map((e) => addDays(day(e), 1 - (Number(e.days) || 1)))].filter(Boolean).sort()[0];
   if (!count || !first) return "";
   const age = Math.round((Date.parse(t) - Date.parse(first)) / 86400000);
   if (age >= (se.days || 6)) return "Put the eggs in the incubator (oldest egg is " + age + " days old)";
@@ -518,6 +521,7 @@ function formScreen(type) {
       let res = null;
       if (src) await store.updateEntry(src.id, entry);
       else res = await store.addEntry(entry);
+      if (type === "incubatorBatch") try { localStorage.setItem("myfarm-lastSet", String(entry.date || today()).slice(0, 10)); } catch (_) {}
       editing = null;
       toast(src ? "Fixed" : res && res.queued ? "Saved on this phone. It is sent when the signal is back." : "Saved ✓");
       location.hash = me.role === "owner" ? "#/entries" : "#/w/today";
@@ -599,7 +603,9 @@ view("w/today", async () => {
     if (plan.roosterWeighDue && t >= plan.roosterWeighDue && !rows.some((e) => e.type === "weighed" && e.kind !== "hens")) todo.push(["#/w/add/weighed", "Weigh the 4 young roosters"]);
     if (plan.hensWeighDue && t >= plan.hensWeighDue && !rows.some((e) => e.type === "weighed" && e.kind === "hens")) todo.push(["#/w/add/weighed", "Weigh 3 or 4 hens"]);
     if ((plan.candle || []).some((d) => t >= d && t <= addDays(d, 2)) && !rows.some((e) => e.type === "candled")) todo.push(["#/w/add/candled", "Candling: check the eggs in the incubator"]);
-    const se = setEggsDue(plan.setEggs, rows, t);
+    let localSet = "";
+    try { localSet = localStorage.getItem("myfarm-lastSet") || ""; } catch (_) {}
+    const se = setEggsDue(plan.setEggs, rows, t, localSet);
     if (se) todo.push(["#/w/add/incubatorBatch", se]);
     const card = el('<div class="card stack"><h3>Still to do today</h3></div>');
     if (!todo.length) card.append(el('<p>✓ All done for today. Thank you!</p>'));
