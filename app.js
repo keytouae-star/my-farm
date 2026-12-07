@@ -292,6 +292,14 @@ export const FORMS = {
   salaryFromSales: { title: "Salary from sales", icon: "coin", section: "", fields: [
     { k: "amount", l: "How much kept", t: "number", step: "0.01", req: true },
   ] },
+  // Dec 7: rent money is kept apart from farm sales and profit.
+  rentMoney: { title: "Rent money received", icon: "coin", section: "rent", fields: [
+    { k: "amount", l: "How much received", t: "number", step: "0.01", req: true },
+    { k: "paidUpTo", l: "Rent paid up to which month", t: "month", req: true },
+  ] },
+  salaryFromRent: { title: "Salary from rent money", icon: "coin", section: "rent", fields: [
+    { k: "amount", l: "How much taken", t: "number", step: "0.01", req: true },
+  ] },
   // Nov 25: day 7 in the incubator — the worker shines a light through each egg.
   candled: { title: "Candling (incubator)", icon: "candle", section: "incubators", fields: [
     { k: "group", l: "Eggs from which group", t: "seg", opts: GROUPS, req: true },
@@ -326,7 +334,9 @@ export function entryTitle(e) {
     case "home": return name + ": " + e.count + " " + optLabel(FORMS.home.fields[0].opts, e.what);
     case "salaryFromSales": return name + (e.amount != null ? ": " + money(e.amount) : "");
     case "bill": return name + ": " + optLabel(FORMS.bill.fields[0].opts, e.kind) + ", " + money(e.amount);
-    case "salaryPaid": return name + ": " + money(e.amount);
+    case "salaryPaid": return name + ": " + money(e.amount) + (e.paidFrom === "rent" ? " from rent money" : "");
+    case "rentMoney": return name + (e.amount != null ? ": " + money(e.amount) : "") + (e.paidUpTo ? ", up to " + dayMonthYear(e.paidUpTo + "-01").replace(/^\d+ /, "") : "");
+    case "salaryFromRent": return name + (e.amount != null ? ": " + money(e.amount) : "");
     case "spentBefore": return name + ": " + optLabel(FORMS.spentBefore.fields[0].opts, e.section) + ", " + money(e.amount);
     case "oldSpend": return name + ": " + (e.what || "old equipment") + ", " + money(e.amount);
     case "health": return name + ": " + optLabel(FORMS.health.fields[0].opts, e.group) + ", " + e.what + (e.cost != null ? ", " + money(e.cost) : "");
@@ -775,6 +785,16 @@ view("home", async () => {
   }
   box.append(goal);
 
+  const rent = calc.rentStats({ entries: data.entries, today: today() });
+  const rentCard = el('<div class="card stack"><h3>Rent money</h3></div>');
+  for (const [l, v] of [["Received", rent.received], ["Paid to the worker from it", rent.paidToWorker], ["Left", rent.left]]) {
+    rentCard.append(el(`<div class="spread"><span>${l}</span><span class="${l === "Left" ? "big-num" : ""}">${money(v)}</span></div>`));
+  }
+  if (rent.late > 0) rentCard.append(el(`<p><span class="badge drop">Late</span> ${money(rent.late)} not received yet</p>`));
+  rentCard.append(el(`<p class="hint">Next: ${money(rent.nextAmount)} due ${dayMonthYear(rent.nextDue)}. Not counted in farm profit.</p>`));
+  rentCard.append(el('<a class="btn block" href="#/add/rentMoney">Add rent received</a>'));
+  box.append(rentCard);
+
   // Backup card: always shows when the last Excel copy was made; red after 7 days or never.
   const days = daysSinceBackup(data.settings);
   const late = days === null || days >= 7;
@@ -1170,7 +1190,8 @@ view("salary", async () => {
   const due = Number(data.settings.salary) || 0;
   const paid = month.filter((e) => e.type === "salaryPaid").reduce((a, e) => a + (Number(e.amount) || 0), 0);
   const fromSales = month.filter((e) => e.type === "salaryFromSales").reduce((a, e) => a + (Number(e.amount) || 0), 0);
-  const owed = calc.salaryOwed({ due, paidByOwner: paid, fromSales });
+  const fromRent = month.filter((e) => e.type === "salaryFromRent").reduce((a, e) => a + (Number(e.amount) || 0), 0);
+  const owed = calc.salaryOwed({ due, paidByOwner: paid + fromRent, fromSales });
   const box = el('<div class="stack"></div>');
   box.append(el(`<div class="card"><div class="card-head"><a class="btn small quiet" href="#/home">${ICONS.back} Home</a></div><h2>Salary</h2><p class="hint">${dayMonthYear(today()).replace(/^\d+ /, "")}</p></div>`));
   const card = el('<div class="card stack"></div>');
@@ -1178,6 +1199,7 @@ view("salary", async () => {
   line("Due this month", money(due));
   line("Paid by you", money(paid));
   line("Kept from sales", money(fromSales));
+  line("Taken from rent money", money(fromRent));
   line("Still owed", money(owed), "big-num");
   box.append(card);
   const add = el('<button class="btn primary block" type="button">Enter salary paid</button>');
@@ -1362,6 +1384,7 @@ Object.assign(FORMS, {
   ] },
   salaryPaid: { title: "Salary paid", icon: "coin", section: "farm", fields: [
     { k: "amount", l: "Amount paid", t: "number", step: "0.01", req: true },
+    { k: "paidFrom", l: "Paid from", t: "seg", opts: [["own", "My own money"], ["rent", "Rent money"]], req: true },
   ] },
   spentBefore: { title: "Spent before 22 Nov", icon: "coin", section: "", fields: [
     { k: "section", l: "Which section", t: "select", req: true, opts: [["chickens", "Chickens"], ["incubators", "Incubators"], ["pigeons", "Pigeons"], ["rabbits", "Rabbits"], ["tilapia", "Fish pond"], ["figs", "Figs"], ["ro", "RO machine"], ["farm", "Farm general"]] },
@@ -1672,6 +1695,8 @@ view("summary", async () => {
     table.append(el(`<p class="hint">Home value ${money(r.home)} · total benefit ${money(r.benefit)}</p>`));
   }
   box.append(table);
+  const rentMonth = calc.rentStats({ entries: thisMonth(data.entries), today: today() });
+  box.append(el(`<div class="card stack"><h3>Rent money this month</h3><div class="spread"><span>Received</span><span>${money(rentMonth.received)}</span></div><div class="spread"><span>Paid to the worker from it</span><span>${money(rentMonth.paidToWorker)}</span></div><p class="hint">Not counted in farm profit.</p></div>`));
   const oldTotal = data.entries.filter((e) => e.type === "oldSpend").reduce((a, e) => a + (Number(e.amount) || 0), 0);
   if (oldTotal > 0) {
     box.append(el(`<div class="card stack"><h3>Old farm spending</h3><div class="spread"><span>Greenhouses, generator, RO machine, pumps</span><span>${money(oldTotal)}</span></div><p class="hint">For your records only. Not counted in profit, payback or your goal.</p></div>`));
@@ -1765,6 +1790,11 @@ async function downloadExcel(opts = {}) {
     }
   }
   XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(monthly), "Monthly");
+  const rentRows = data.entries.filter((e) => e.type === "rentMoney" || e.type === "salaryFromRent" || e.paidFrom === "rent")
+    .map((e) => ({ Date: e.date, What: entryTitle(e), "Money in": e.type === "rentMoney" ? Number(e.amount) || 0 : "", "Money out": e.type === "rentMoney" ? "" : Number(e.amount) || 0, Note: e.note || "" }));
+  const rentAll = calc.rentStats({ entries: data.entries, today: today() });
+  rentRows.push({ Date: "", What: "TOTAL (left: " + rentAll.left + ")", "Money in": rentAll.received, "Money out": rentAll.paidToWorker, Note: "" });
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rentRows), "Rent money");
   // Nov 25: a complete copy, so the farm could be rebuilt from this one file.
   // "All data": every field of every entry. "Counts": live and setup counts. "Settings": every setting.
   const keys = [...new Set(data.entries.flatMap((e) => Object.keys(e)))].sort();

@@ -1,0 +1,69 @@
+rules_version = '2';
+// My Farm database rules. PLAN §10, §1 (worker never sees costs, prices, profit, salary).
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function myRole() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role; }
+    function isOwner() { return signedIn() && myRole() == 'owner'; }
+    function isWorker() { return signedIn() && myRole() == 'worker'; }
+    function workerTypes() {
+      return ['eggs', 'figs', 'born', 'moved', 'died', 'weighed', 'bought', 'openedFeed', 'sold', 'home', 'salaryFromSales', 'candled', 'incubatorBatch', 'rentMoney', 'salaryFromRent'];
+    }
+    function mine() { return signedIn() && request.resource.data.by == request.auth.uid; }
+    function fresh() {
+      return request.resource.data.atMs > request.time.toMillis() - 86400000
+          && request.resource.data.atMs < request.time.toMillis() + 86400000;
+    }
+
+    // Roles live here. Only the owner changes them; a worker may read his own row.
+    match /users/{id} {
+      allow read: if isOwner() || (signedIn() && request.auth.uid == id);
+      allow create, update, delete: if isOwner();
+    }
+
+    // Entries: the worker creates his own, reads only his own from the last 24 hours,
+    // and can fix one for 10 minutes. Bills, salary and "spent before" are owner-only types.
+    match /entries/{id} {
+      allow read: if isOwner() || (isWorker()
+        && resource.data.by == request.auth.uid
+        && resource.data.atMs > request.time.toMillis() - 86400000);
+      allow create: if isOwner() || (isWorker() && mine() && fresh() && request.resource.data.type in workerTypes());
+      allow update: if isOwner() || (isWorker()
+        && resource.data.by == request.auth.uid
+        && request.time.toMillis() - resource.data.atMs < 600000
+        && request.resource.data.by == resource.data.by
+        && request.resource.data.atMs == resource.data.atMs
+        && request.resource.data.type in workerTypes());
+      allow delete: if isOwner() || (isWorker()
+        && resource.data.by == request.auth.uid
+        && request.time.toMillis() - resource.data.atMs < 600000);
+    }
+
+    // Section names and animal counts only (no money is stored here). Worker may read.
+    match /sections/{id} {
+      allow read: if isOwner() || isWorker();
+      allow write: if isOwner();
+    }
+
+    // Settings hold the % splits, margins, prices and salary: owner only.
+    match /settings/{id} {
+      allow read, write: if isOwner();
+    }
+
+    // Monthly reports and salary figures: owner only.
+    match /reports/{id} {
+      allow read, write: if isOwner();
+    }
+    match /bills/{id} {
+      allow read, write: if isOwner();
+    }
+    match /salary/{id} {
+      allow read, write: if isOwner();
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -153,7 +153,9 @@ export function allocateShared({ entries = [], settings = {}, counts = {}, now =
   };
   const add = (pool, month, amount) => { if (amount) pool[month] = (pool[month] || 0) + amount; };
 
-  for (const e of entries) {
+  // Rent money is not farm income or cost: it never reaches profit, shares or the monthly numbers.
+  const farmRows = entries.filter((e) => e.type !== "rentMoney" && e.type !== "salaryFromRent");
+  for (const e of farmRows) {
     const month = monthOf(e.date);
     if (e.type === "bill" && e.kind === "electricity") {
       const amt = Number(e.amount) || 0;
@@ -184,7 +186,7 @@ export function allocateShared({ entries = [], settings = {}, counts = {}, now =
   }
 
   // Salary: one labour pool a month, from the first entry's month to now.
-  const dated = entries.map((e) => e.date).filter(Boolean).sort();
+  const dated = farmRows.map((e) => e.date).filter(Boolean).sort();
   const first = dated.length ? monthOf(dated[0]) : null;
   if (first && salary) {
     const last = nowMonth(now);
@@ -364,6 +366,29 @@ export function sellNow({ feedCost2w, extraPrice }) {
 // PLAN §3 / §5: salary due, paid by the owner, taken from sales, still owed.
 export function salaryOwed({ due, paidByOwner = 0, fromSales = 0 }) {
   return round2(Math.max(0, due - paidByOwner - fromSales));
+}
+
+// Rent money (Dec 7): AED 650 a month, collected every 2 months. Paid up to November 2026;
+// December + January are due 7 January 2027, then 7 March, and so on.
+export const RENT = { monthly: 650, months: 2, firstMonth: "2026-12", day: 7 };
+
+export function rentStats({ entries = [], today, rent = RENT }) {
+  const sum = (rows) => round2(rows.reduce((a, e) => a + (Number(e.amount) || 0), 0));
+  const got = entries.filter((e) => e.type === "rentMoney");
+  const received = sum(got);
+  const paidToWorker = sum(entries.filter((e) => e.type === "salaryFromRent" || (e.type === "salaryPaid" && e.paidFrom === "rent")));
+  // A payment for months before the first one (up to November) is money in hand, but pays nothing new.
+  const toward = sum(got.filter((e) => !e.paidUpTo || e.paidUpTo >= rent.firstMonth));
+  const each = rent.monthly * rent.months;
+  const dueDate = (i) => addMonths(rent.firstMonth, rent.months * i + rent.months - 1) + "-" + String(rent.day).padStart(2, "0");
+  const paidSets = Math.floor(toward / each);
+  let passed = 0;
+  while (dueDate(passed) < today) passed++;
+  return {
+    received, paidToWorker, left: round2(received - paidToWorker),
+    nextDue: dueDate(paidSets), nextAmount: round2((paidSets + 1) * each - toward),
+    late: round2(Math.max(0, passed * each - toward)),
+  };
 }
 
 // PLAN §5: "based on N weeks of entries" = whole weeks since the section's first entry.
