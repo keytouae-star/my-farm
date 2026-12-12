@@ -327,6 +327,7 @@ export function entryTitle(e) {
     case "died": return name + ": " + e.count + " " + optLabel(FORMS.died.fields[0].opts, e.what);
     case "weighed": return name + (e.kind === "hens" ? " (hens)" : " (young roosters)") + ": " + [e.w1, e.w2, e.w3, e.w4].filter((x) => x).join(", ") + " kg";
     case "jobDone": {
+      if (e.kind) return "Marked done: " + (e.kind === "layer" ? "Change the young hens to layer feed" : "Change the chicks to grower feed");
       const st = calc.INCUBATOR_STEPS.find((x) => x[1] === Number(e.step));
       return "Marked done: " + (st ? st[0] : "job") + ", eggs set " + dayMonthYear(e.setDate);
     }
@@ -642,6 +643,29 @@ function formScreen(type) {
 view("add", (type) => addScreen(type));
 view("w/add", (type) => addScreen(type));
 
+// ---- "Done" ticks (stop turning, hatch, feed change) ----
+
+// The farmer can't read old entries, so his phone remembers a tick until the owner's app has counted it.
+function readTicks() { try { return JSON.parse(localStorage.getItem("myfarm-ticks") || "[]"); } catch (_) { return []; } }
+function writeTicks(list) { try { localStorage.setItem("myfarm-ticks", JSON.stringify(list.slice(-40))); } catch (_) {} }
+
+function doneButton(job, title) {
+  const b = el('<button class="btn small" type="button">Done</button>');
+  b.addEventListener("click", async () => {
+    if (!confirm("Was this really done?\n" + title)) return;
+    b.disabled = true;
+    const entry = job.kind ? { type: "jobDone", section: "chicks", kind: job.kind, jobDate: job.jobDate || job.date }
+      : { type: "jobDone", section: "incubators", setDate: job.setDate, step: job.step };
+    try {
+      const row = await store.addEntry(entry);
+      if (me.role !== "owner") writeTicks([...readTicks(), { id: row.id, key: calc.jobKey(entry) }]);
+      toast("Marked done ✓");
+      render();
+    } catch (err) { b.disabled = false; toast(err.message); }
+  });
+  return b;
+}
+
 // ---- worker: my entries today ----
 
 function timeOf(iso) {
@@ -673,6 +697,7 @@ function entryCard(e, opts = {}) {
       if (!confirm("Delete this entry?")) return;
       try {
         await store.deleteEntry(e.id);
+        if (e.type === "jobDone") writeTicks(readTicks().filter((x) => x.id !== e.id));
         toast("Deleted");
         render();
       } catch (err) {
@@ -723,16 +748,24 @@ view("w/today", async () => {
     if (se) todo.push(["#/w/add/incubatorBatch", se]);
     // Dec 12: feed changes and the last incubator steps.
     const jobs = calc.farmerJobs(plan, t);
+    // Once the owner's app has counted a tick (plan.ticks), the plan itself is the truth again.
+    const ticks = readTicks().filter((x) => !(plan.ticks || []).includes(x.id));
+    writeTicks(ticks);
+    const ticked = (j) => ticks.some((x) => x.key === calc.jobKey(j)) || rows.some((e) => e.type === "jobDone" && calc.jobKey(e) === calc.jobKey(j));
     for (const j of jobs.now) {
-      if (j.feed && !rows.some((e) => e.type === "moved")) todo.push(["#/w/add/moved", j.title]);
-      if (j.incubator) todo.push(["#/w/today", j.title]);
+      if (ticked(j) || (j.feed && rows.some((e) => e.type === "moved"))) continue;
+      todo.push([j.feed ? "#/w/add/moved" : "", j.title, j]);
     }
     const card = el('<div class="card stack"><h3>Still to do today</h3></div>');
     if (!todo.length) card.append(el('<p>✓ All done for today. Thank you!</p>'));
-    for (const [href, label] of todo) {
-      const a = el(`<a class="btn block todo" href="${href}"></a>`);
+    for (const [href, label, job] of todo) {
+      const a = el(href ? `<a class="btn block todo" href="${href}"></a>` : '<p></p>');
       a.textContent = "○ " + label;
-      card.append(a);
+      if (job) {
+        const row = el('<div class="spread"></div>');
+        row.append(a, doneButton(job, label));
+        card.append(row);
+      } else card.append(a);
     }
     box.append(card);
     const dated = (title, list) => {
@@ -939,15 +972,8 @@ view("home", async () => {
     }
     for (const r of due) {
       const line = el(`<p><span class="badge ${r.due ? "drop" : "watch"}">${r.due ? "Due" : "Soon"}</span> ${r.title} <span class="hint">${r.detail}</span></p>`);
-      if (r.step && r.due) {
-        const b = el('<button class="btn small" type="button">Done</button>');
-        b.addEventListener("click", async () => {
-          if (!confirm("Was this really done?\n" + r.title + "\n" + r.detail)) return;
-          b.disabled = true;
-          try { await store.addEntry({ type: "jobDone", section: "incubators", setDate: r.setDate, step: r.step }); toast("Marked done ✓"); render(); }
-          catch (err) { b.disabled = false; toast(err.message); }
-        });
-        line.append(" ", b);
+      if ((r.step || r.feedKind) && r.due) {
+        line.append(" ", doneButton(r.feedKind ? { kind: r.feedKind, jobDate: r.jobDate } : r, r.title + "\n" + r.detail));
       }
       card.querySelector("[data-alerts]").append(line);
     }
@@ -1051,9 +1077,10 @@ function savePlanForWorker(data) {
   // Stop turning and hatch are ticked by the owner; the farmer only sees them.
   const setDays = [...new Set(data.entries.filter((e) => e.type === "incubatorBatch").map((e) => String(e.date).slice(0, 10)))].sort();
   const steps = setDays.flatMap((d) => calc.incubatorSteps(data.entries, d).filter((s) => (s.day === 18 || s.day === 21) && !s.done)
-    .map((s) => ({ date: s.date, title: s.label + ": eggs set " + dayMonthYear(d) })));
+    .map((s) => ({ date: s.date, title: s.label + ": eggs set " + dayMonthYear(d), setDate: d, day: s.day })));
   const feed = calc.feedChanges(data.entries, data.settings);
-  const plan = { roosterWeighDue: rw ? addDays(rw, 14) : "", hensWeighDue: hw ? addDays(hw, 30) : "", candle, setEggs, inNow, steps, feed };
+  const plan = { roosterWeighDue: rw ? addDays(rw, 14) : "", hensWeighDue: hw ? addDays(hw, 30) : "", candle, setEggs, inNow, steps, feed,
+    ticks: data.entries.filter((e) => e.type === "jobDone").sort((a, b) => String(a.at).localeCompare(String(b.at))).map((e) => e.id).slice(-40) };
   if (JSON.stringify(plan) === JSON.stringify((data.baseSections || {})._plan || null)) return;
   store.saveSections({ _plan: plan }).catch(() => {});
 }

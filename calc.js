@@ -663,15 +663,22 @@ export const LAYER_WEEKS = 18; // hens go on layer feed at about this age
 export function feedChanges(entries, settings = {}) {
   const weeks = Number(settings.stageAges && settings.stageAges.starterWeeks) || 4;
   const moved = (from) => entries.filter((e) => e.type === "moved" && e.from === from).map(dayOf).sort();
-  const toGrower = moved("starter"), toGrown = moved("grower");
+  // A "Done" tick on a feed job covers everything that was due by that job's date.
+  const ticks = (kind) => entries.filter((e) => e.type === "jobDone" && e.kind === kind).map((e) => e.jobDate).sort();
+  const growerTicks = ticks("grower"), layerTicks = ticks("layer");
+  const toGrower = [...moved("starter"), ...growerTicks].sort(), toGrown = moved("grower");
   const out = [];
   const born = entries.filter((e) => e.type === "born" && e.kind === "chicks").map(dayOf).sort()
-    .find((d) => !toGrower.some((m) => m >= plusDays(d, weeks * 7 - 7)));
+    .find((d) => !moved("starter").some((m) => m >= plusDays(d, weeks * 7 - 7)) && !growerTicks.some((t) => t >= plusDays(d, weeks * 7)));
   if (born) out.push({ kind: "grower", date: plusDays(born, weeks * 7), title: "Change the chicks to grower feed", detail: "Hatched " + fmtDate(born) });
-  const young = toGrower.find((m) => !toGrown.some((g) => g >= plusDays(m, (LAYER_WEEKS - weeks) * 7 - 14)));
+  const young = toGrower.find((m) => !toGrown.some((g) => g >= plusDays(m, (LAYER_WEEKS - weeks) * 7 - 14))
+    && !layerTicks.some((t) => t >= plusDays(m, (LAYER_WEEKS - weeks) * 7)));
   if (young) out.push({ kind: "layer", date: plusDays(young, (LAYER_WEEKS - weeks) * 7), title: "Change the young hens to layer feed", detail: "Roosters stay on grower feed" });
   return out;
 }
+
+// One name for a job, to match a "Done" tick with the line it closes.
+export const jobKey = (j) => j.kind ? j.kind + "|" + (j.jobDate || j.date) : j.setDate + "|" + j.step;
 
 // The farmer's lists: what is due now, and what comes in the next 7 days. "plan" is left by the owner's app.
 export function farmerJobs(plan = {}, today) {
@@ -680,9 +687,9 @@ export function farmerJobs(plan = {}, today) {
   if (plan.roosterWeighDue) dated.push({ date: plan.roosterWeighDue, title: "Weigh the 4 young roosters" });
   if (plan.hensWeighDue) dated.push({ date: plan.hensWeighDue, title: "Weigh 3 or 4 hens" });
   for (const c of plan.candle || []) if (c && c.setDate && !c.done) dated.push({ date: c.date, title: "Candling: eggs set " + fmtDate(c.setDate) });
-  for (const s of plan.steps || []) dated.push({ date: s.date, title: s.title, incubator: true });
+  for (const s of plan.steps || []) dated.push({ date: s.date, title: s.title, incubator: true, setDate: s.setDate, step: s.day });
   const feed = plan.feed || [];
-  for (const f of feed) dated.push({ date: f.date, title: f.title, feed: true });
+  for (const f of feed) dated.push({ date: f.date, title: f.title, feed: true, kind: f.kind });
   return {
     now: dated.filter((j) => j.date <= today && (j.incubator || j.feed)),
     soon: dated.filter((j) => j.date > today && j.date <= soonEnd && !j.feed).sort((a, b) => (a.date < b.date ? -1 : 1)),
@@ -721,7 +728,7 @@ export function reminders({ entries = [], settings = {}, now = new Date() }) {
   }
 
   for (const f of feedChanges(entries, settings))
-    push("feed-change", daysTo(parse(f.date)), f.title + (daysTo(parse(f.date)) < 0 ? " (late)" : ""), f.detail);
+    push("feed-change", daysTo(parse(f.date)), f.title + (daysTo(parse(f.date)) < 0 ? " (late)" : ""), f.detail, { feedKind: f.kind, jobDate: f.date });
 
   const weighed = entries.filter((e) => e.type === "weighed" && e.kind !== "hens").map((e) => e.date).sort().pop();
   if (weighed) {

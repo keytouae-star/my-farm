@@ -8,7 +8,7 @@ service cloud.firestore {
     function isOwner() { return signedIn() && myRole() == 'owner'; }
     function isWorker() { return signedIn() && myRole() == 'worker'; }
     function workerTypes() {
-      return ['eggs', 'figs', 'born', 'moved', 'died', 'weighed', 'bought', 'openedFeed', 'sold', 'home', 'salaryFromSales', 'candled', 'incubatorBatch', 'rentMoney', 'salaryFromRent'];
+      return ['eggs', 'figs', 'born', 'moved', 'died', 'weighed', 'bought', 'openedFeed', 'sold', 'home', 'salaryFromSales', 'candled', 'incubatorBatch', 'rentMoney', 'salaryFromRent', 'jobDone'];
     }
     function mine() { return signedIn() && request.resource.data.by == request.auth.uid; }
     function fresh() {
