@@ -686,7 +686,7 @@ export function farmerJobs(plan = {}, today) {
   const dated = [];
   if (plan.roosterWeighDue) dated.push({ date: plan.roosterWeighDue, title: "Weigh the 4 young roosters" });
   if (plan.hensWeighDue) dated.push({ date: plan.hensWeighDue, title: "Weigh 3 or 4 hens" });
-  for (const c of plan.candle || []) if (c && c.setDate && !c.done) dated.push({ date: c.date, title: "Candling: eggs set " + fmtDate(c.setDate) });
+  for (const c of plan.candle || []) if (c && c.setDate && !c.done) dated.push({ date: c.date, title: "Check the eggs with a torch: eggs put in on " + fmtDate(c.setDate) });
   for (const s of plan.steps || []) dated.push({ date: s.date, title: s.title, incubator: true, setDate: s.setDate, step: s.day });
   const feed = plan.feed || [];
   for (const f of feed) dated.push({ date: f.date, title: f.title, feed: true, kind: f.kind });

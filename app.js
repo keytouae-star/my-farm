@@ -301,9 +301,9 @@ export const FORMS = {
     { k: "amount", l: "How much taken", t: "number", step: "0.01", req: true },
   ] },
   // Nov 25: day 7 in the incubator — the worker shines a light through each egg.
-  candled: { title: "Candling (incubator)", icon: "candle", section: "incubators", fields: [
+  candled: { title: "Check eggs with a torch (candling)", icon: "candle", section: "incubators", fields: [
     { k: "group", l: "Eggs from which group", t: "seg", opts: GROUPS, req: true },
-    { k: "clear", l: "Clear eggs (no chick inside, take them out)", t: "number", req: true },
+    { k: "clear", l: "How many bad eggs did you take out? (write 0 if none)", t: "number", req: true },
   ] },
 };
 
@@ -471,6 +471,13 @@ function formScreen(type) {
     location.hash = me.role === "owner" ? "#/add" : "#/w/add";
   });
   box.append(head);
+  // Dec 12: the farmer did not understand "candling", so say the job in simple steps.
+  if (type === "candled") box.append(el(`<div class="card sunk"><ol>
+    <li>In a dark place, hold a torch against each egg.</li>
+    <li>Good egg: mostly dark, with air space at the wide end.</li>
+    <li>Bad egg: clear, yellow, cloudy or watery inside. Take it out. Not sure? Leave it in.</li>
+    <li>Be quick and gentle, so the eggs stay warm.</li>
+    <li>Then fill in below, once for each group.</li></ol></div>`));
 
   const form = el('<form class="card stack" novalidate></form>');
   const fields = f.fields.filter((fd) => !fd.owner || me.role === "owner");
@@ -741,7 +748,7 @@ view("w/today", async () => {
         && !rows.some((e) => e.type === "candled" && e.group === g && e.setDate === j.setDate && Number(e.step) >= j.step));
       if (left.length) bySet[j.setDate] = [...new Set([...(bySet[j.setDate] || []), ...left])].sort();
     }
-    for (const [setDate, left] of Object.entries(bySet)) todo.push(["#/w/add/candled", "Candling: eggs set " + dayMonthYear(setDate) + ", group " + left.join(", ")]);
+    for (const [setDate, left] of Object.entries(bySet)) todo.push(["#/w/add/candled", "Check the eggs with a torch: put in on " + dayMonthYear(setDate) + ", group " + left.join(", ")]);
     let localSet = "";
     try { localSet = localStorage.getItem("myfarm-lastSet") || ""; } catch (_) {}
     const se = setEggsDue(plan.setEggs, rows, t, localSet);
