@@ -330,7 +330,7 @@ export function entryTitle(e) {
       const st = calc.INCUBATOR_STEPS.find((x) => x[1] === Number(e.step));
       return "Marked done: " + (st ? st[0] : "job") + ", eggs set " + dayMonthYear(e.setDate);
     }
-    case "candled": return name + ": group " + e.group + ", " + e.clear + " clear eggs";
+    case "candled": return name + ": group " + e.group + ", " + e.clear + " clear eggs" + (e.setDate ? ", eggs set " + dayMonthYear(e.setDate) : "");
     case "feedCount": return name + ": " + optLabel(FEEDS, e.feed) + ", " + e.bags + " bags in store";
     case "bought": return name + ": " + optLabel(FORMS.bought.fields[0].opts, e.what) + (e.qty ? " x" + e.qty : "") + (e.price != null ? ", " + money(e.price) : "");
     case "openedFeed": return name + ": " + optLabel(FEEDS, e.feed);
@@ -516,11 +516,38 @@ function formScreen(type) {
     form.append(wrap);
   }
   applyShow();
+  // Dec 12: candling says which eggs. Asked only when two batches could be meant.
+  let jobs = [], jobPick = (src && src.setDate) || "", drawJobs = () => {}, jobsReady = null;
+  const jobWrap = el('<div class="field"><label>Which eggs?</label><div class="seg" role="group"></div></div>');
+  const groupNow = () => (form.querySelector("#f_group") || {}).dataset?.value || "";
+  if (type === "candled") {
+    jobWrap.hidden = true;
+    form.append(jobWrap);
+    jobsReady = Promise.race([store.getSections(), new Promise((_, no) => setTimeout(() => no(new Error("slow")), 3000))])
+      .then((s) => { jobs = ((s._plan || {}).candle) || []; }).catch(() => {});
+  }
   const dateWrap = el('<div class="field"><label for="f_date">Date</label></div>');
   const dateInp = el('<input class="input" id="f_date" type="date">');
   dateInp.value = src ? src.date : today();
   dateWrap.append(dateInp);
   form.append(dateWrap);
+  if (type === "candled") {
+    drawJobs = () => {
+      const opts = calc.candleChoices(jobs, groupNow(), dateInp.value);
+      const seg = jobWrap.querySelector(".seg");
+      seg.innerHTML = "";
+      jobWrap.hidden = opts.length < 2;
+      for (const j of opts) {
+        const b = el(`<button type="button">Set ${dayMonthYear(j.setDate)}</button>`);
+        b.setAttribute("aria-pressed", String(jobPick === j.setDate));
+        b.addEventListener("click", (ev) => { ev.stopPropagation(); jobPick = j.setDate; drawJobs(); });
+        seg.append(b);
+      }
+    };
+    form.querySelector("#f_group").addEventListener("click", () => jobsReady.then(drawJobs));
+    dateInp.addEventListener("change", () => jobsReady.then(drawJobs));
+    jobsReady.then(drawJobs);
+  }
   const noteWrap = el('<div class="field"><label for="f_note">Note (optional)</label></div>');
   const noteInp = el('<input class="input" id="f_note" type="text" maxlength="120">');
   if (src && src.note) noteInp.value = src.note;
@@ -564,6 +591,14 @@ function formScreen(type) {
       if (m) { data.from = m[2]; data.to = m[3]; }
       if (data.move === "grower-grown" && !(data.males || data.females)) return showMsg("Please fill in how many roosters or hens");
     }
+    if (type === "candled") {
+      await jobsReady;
+      drawJobs();
+      const opts = calc.candleChoices(jobs, data.group, dateInp.value);
+      const job = opts.length === 1 ? opts[0] : opts.find((j) => j.setDate === jobPick);
+      if (opts.length > 1 && !job) return showMsg("Please choose which eggs");
+      if (job) { data.setDate = job.setDate; data.step = job.step; }
+    }
     const entry = { type, ...data, date: dateInp.value, note: noteInp.value.trim() };
     const key = f.fields[0] && SECTION_FOR[type] ? f.fields[0].k : null;
     entry.section = type === "spentBefore" ? data.section : f.section || (key ? SECTION_FOR[type](data[key]) : "farm");
@@ -584,10 +619,10 @@ function formScreen(type) {
       let res = null;
       if (src) await store.updateEntry(src.id, entry);
       else res = await store.addEntry(entry);
-      if (type === "candled") try {
-        const seen = JSON.parse(localStorage.getItem("myfarm-candledBy") || "{}");
-        seen[entry.group] = String(entry.date || today()).slice(0, 10);
-        localStorage.setItem("myfarm-candledBy", JSON.stringify(seen));
+      if (type === "candled" && entry.setDate) try {
+        const seen = JSON.parse(localStorage.getItem("myfarm-candled") || "[]");
+        for (const step of entry.step === 14 ? [7, 14] : [entry.step]) seen.push(entry.setDate + "|" + step + "|" + entry.group);
+        localStorage.setItem("myfarm-candled", JSON.stringify(seen.slice(-60)));
       } catch (_) {}
       if (type === "incubatorBatch") try { localStorage.setItem("myfarm-lastSet", String(entry.date || today()).slice(0, 10)); } catch (_) {}
       editing = null;
@@ -671,12 +706,17 @@ view("w/today", async () => {
     for (const g of groups) if (!rows.some((e) => e.type === "eggs" && e.group === g && e.date === t)) todo.push(["#/w/add/eggs", "Eggs: group " + g]);
     if (plan.roosterWeighDue && t >= plan.roosterWeighDue && !rows.some((e) => e.type === "weighed" && e.kind !== "hens")) todo.push(["#/w/add/weighed", "Weigh the 4 young roosters"]);
     if (plan.hensWeighDue && t >= plan.hensWeighDue && !rows.some((e) => e.type === "weighed" && e.kind === "hens")) todo.push(["#/w/add/weighed", "Weigh 3 or 4 hens"]);
-    // Dec 12: stays until recorded, for each group.
-    let seen = {};
-    try { seen = JSON.parse(localStorage.getItem("myfarm-candledBy") || "{}"); } catch (_) {}
-    const toCandle = [...new Set((plan.candle || []).filter((c) => c && c.date && t >= c.date)
-      .flatMap((c) => c.groups.filter((g) => !((seen[g] || "") >= c.date) && !rows.some((e) => e.type === "candled" && e.group === g))))].sort();
-    if (toCandle.length) todo.push(["#/w/add/candled", "Candling: check the eggs, group " + toCandle.join(", ")]);
+    // Dec 12: stays until recorded, for each batch and group.
+    let seen = [];
+    try { seen = JSON.parse(localStorage.getItem("myfarm-candled") || "[]"); } catch (_) {}
+    const bySet = {}; // one line per batch date, even if day 7 and day 14 are both open
+    for (const j of plan.candle || []) {
+      if (!j || !j.setDate || j.done || t < j.date) continue;
+      const left = j.groups.filter((g) => !seen.includes(j.setDate + "|" + j.step + "|" + g)
+        && !rows.some((e) => e.type === "candled" && e.group === g && e.setDate === j.setDate && Number(e.step) >= j.step));
+      if (left.length) bySet[j.setDate] = [...new Set([...(bySet[j.setDate] || []), ...left])].sort();
+    }
+    for (const [setDate, left] of Object.entries(bySet)) todo.push(["#/w/add/candled", "Candling: eggs set " + dayMonthYear(setDate) + ", group " + left.join(", ")]);
     let localSet = "";
     try { localSet = localStorage.getItem("myfarm-lastSet") || ""; } catch (_) {}
     const se = setEggsDue(plan.setEggs, rows, t, localSet);
@@ -979,9 +1019,7 @@ function savePlanForWorker(data) {
   const t = today();
   // Dec 3: candling days 7 and 14 for every batch still inside, until they are recorded.
   const active = data.entries.filter((e) => e.type === "incubatorBatch" && addDays(String(e.date).slice(0, 10), 21) >= t);
-  const sets = [...new Set(data.entries.filter((e) => e.type === "incubatorBatch").map((e) => String(e.date).slice(0, 10)))].sort();
-  const candle = sets.flatMap((d) => calc.incubatorSteps(data.entries, d)
-    .filter((x) => (x.day === 7 || x.day === 14) && !x.done).map((x) => ({ date: x.date, groups: x.waiting })));
+  const candle = calc.candleJobs(data.entries, t);
   const inNow = {};
   for (const e of active) {
     const k = e.incubator || "128";

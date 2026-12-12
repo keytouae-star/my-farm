@@ -523,7 +523,7 @@ export function batchStats({ batch = {}, entries = [], costPerEgg = 0, incubator
   const set = Number(batch.eggs) || 0;
   // Clear eggs: candling 1 (day 7) is typed on the batch by the owner or a worker "candled" entry (days 4-11);
   // candling 2 (day 14, Dec 3) adds worker/owner "candled" entries from days 12-21.
-  const cAge = (e) => (Date.parse(String(e.date).slice(0, 10)) - Date.parse(String(batch.date).slice(0, 10))) / 86400000;
+  const cAge = (e) => e.step ? Number(e.step) : (Date.parse(String(e.date).slice(0, 10)) - Date.parse(String(batch.date).slice(0, 10))) / 86400000;
   const candled = entries.filter((e) => e.type === "candled" && e.group === batch.group && candleSetDate(entries, e) === String(batch.date).slice(0, 10));
   const sumIn = (a, b) => candled.filter((e) => cAge(e) >= a && cAge(e) <= b).reduce((t, e) => t + (Number(e.clear) || 0), 0);
   const typed = batch.clear !== undefined && batch.clear !== null && batch.clear !== "";
@@ -608,6 +608,7 @@ const ageFrom = (set, d) => (Date.parse(String(d).slice(0, 10)) - Date.parse(set
 
 // Dec 12: one "candled" entry counts for ONE set date only: the one whose day 7 or day 14 is closest.
 export function candleSetDate(entries, c) {
+  if (c.setDate) return c.setDate; // the form asked which eggs
   const dist = (set) => Math.min(Math.abs(ageFrom(set, c.date) - 7), Math.abs(ageFrom(set, c.date) - 14));
   return entries
     .filter((e) => e.type === "incubatorBatch" && e.group === c.group && ageFrom(dayOf(e), c.date) >= 0 && ageFrom(dayOf(e), c.date) <= 21)
@@ -619,8 +620,9 @@ export function incubatorSteps(entries, setDate) {
   const d0 = String(setDate).slice(0, 10);
   const batches = entries.filter((e) => e.type === "incubatorBatch" && dayOf(e) === d0);
   const groups = [...new Set(batches.map((b) => b.group))].sort();
-  const candled = (g, a, b) => entries.some((e) => e.type === "candled" && e.group === g
-    && ageFrom(d0, e.date) >= a && ageFrom(d0, e.date) <= b && candleSetDate(entries, e) === d0);
+  // An entry that names its job counts by that job, however late it is typed. A day-14 candling also covers day 7.
+  const candled = (g, a, b) => entries.some((e) => e.type === "candled" && e.group === g && candleSetDate(entries, e) === d0
+    && (e.step ? a === 0 || Number(e.step) === 14 : ageFrom(d0, e.date) >= a && ageFrom(d0, e.date) <= b));
   const typed = (g) => batches.some((b) => b.group === g && b.clear !== undefined && b.clear !== null && b.clear !== "");
   return INCUBATOR_STEPS.map(([label, n]) => {
     const ticked = entries.some((e) => e.type === "jobDone" && e.setDate === d0 && Number(e.step) === n);
@@ -631,6 +633,28 @@ export function incubatorSteps(entries, setDate) {
     if (!done && (n === 7 || n === 14)) done = groups.length > 0 && !waiting.length;
     if (!done && n === 21) done = entries.some((e) => e.type === "born" && e.kind === "chicks" && dayOf(e) >= plusDays(d0, 18) && dayOf(e) <= plusDays(d0, 25));
     return { label, day: n, date: plusDays(d0, n), done, waiting: done ? [] : waiting, partly: !done && waiting.length > 0 && waiting.length < groups.length };
+  });
+}
+
+// The candling jobs of every batch still of interest. Kept for the worker, who cannot read old entries.
+export function candleJobs(entries, today) {
+  const sets = [...new Set(entries.filter((e) => e.type === "incubatorBatch").map(dayOf))].sort();
+  return sets.flatMap((setDate) => {
+    const steps = incubatorSteps(entries, setDate);
+    const candling = steps.filter((s) => s.day === 7 || s.day === 14);
+    if (plusDays(setDate, 21) < today && candling.every((s) => s.done)) return [];
+    const all = [...new Set(entries.filter((e) => e.type === "incubatorBatch" && dayOf(e) === setDate).map((e) => e.group))].sort();
+    return candling.map((s) => ({ setDate, step: s.day, date: s.date, done: s.done, groups: s.waiting, all }));
+  });
+}
+
+// "Which eggs?": one choice for each set date that has a candling due by the entry's date (2 days early is fine).
+export function candleChoices(jobs, group, date) {
+  const due = (jobs || []).filter((j) => j && j.setDate && j.all.includes(group) && plusDays(j.date, -2) <= date);
+  return [...new Set(due.map((j) => j.setDate))].map((setDate) => {
+    const mine = due.filter((j) => j.setDate === setDate);
+    const open = mine.filter((j) => !j.done && j.groups.includes(group));
+    return (open.length ? open : mine)[(open.length ? open : mine).length - 1];
   });
 }
 
