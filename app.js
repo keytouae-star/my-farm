@@ -721,6 +721,12 @@ view("w/today", async () => {
     try { localSet = localStorage.getItem("myfarm-lastSet") || ""; } catch (_) {}
     const se = setEggsDue(plan.setEggs, rows, t, localSet);
     if (se) todo.push(["#/w/add/incubatorBatch", se]);
+    // Dec 12: feed changes and the last incubator steps.
+    const jobs = calc.farmerJobs(plan, t);
+    for (const j of jobs.now) {
+      if (j.feed && !rows.some((e) => e.type === "moved")) todo.push(["#/w/add/moved", j.title]);
+      if (j.incubator) todo.push(["#/w/today", j.title]);
+    }
     const card = el('<div class="card stack"><h3>Still to do today</h3></div>');
     if (!todo.length) card.append(el('<p>✓ All done for today. Thank you!</p>'));
     for (const [href, label] of todo) {
@@ -729,6 +735,14 @@ view("w/today", async () => {
       card.append(a);
     }
     box.append(card);
+    const dated = (title, list) => {
+      if (!list.length) return;
+      const c = el(`<div class="card stack"><h3>${title}</h3></div>`);
+      for (const j of list) c.append(el(`<div class="spread"><span>${j.title}</span><span class="hint">${dayMonthYear(j.date)}</span></div>`));
+      box.append(c);
+    };
+    dated("Coming soon", jobs.soon);
+    dated("Feed changes", jobs.feed);
   } catch (_) { /* offline before the first load: skip the list */ }
 
   if (!rows.length) {
@@ -1034,7 +1048,12 @@ function savePlanForWorker(data) {
   const firstEgg = saved.map((e) => addDays(String(e.date).slice(0, 10), 1 - (Number(e.days) || 1))).sort()[0] || "";
   const setEggs = { lastSet, firstEgg, count: saved.reduce((a, e) => a + (Number(e.eggs) || 0), 0),
     ids: saved.filter((e) => String(e.date).slice(0, 10) >= addDays(t, -2)).map((e) => e.id), days: SET_EGGS.days, max: SET_EGGS.count };
-  const plan = { roosterWeighDue: rw ? addDays(rw, 14) : "", hensWeighDue: hw ? addDays(hw, 30) : "", candle, setEggs, inNow };
+  // Stop turning and hatch are ticked by the owner; the farmer only sees them.
+  const setDays = [...new Set(data.entries.filter((e) => e.type === "incubatorBatch").map((e) => String(e.date).slice(0, 10)))].sort();
+  const steps = setDays.flatMap((d) => calc.incubatorSteps(data.entries, d).filter((s) => (s.day === 18 || s.day === 21) && !s.done)
+    .map((s) => ({ date: s.date, title: s.label + ": eggs set " + dayMonthYear(d) })));
+  const feed = calc.feedChanges(data.entries, data.settings);
+  const plan = { roosterWeighDue: rw ? addDays(rw, 14) : "", hensWeighDue: hw ? addDays(hw, 30) : "", candle, setEggs, inNow, steps, feed };
   if (JSON.stringify(plan) === JSON.stringify((data.baseSections || {})._plan || null)) return;
   store.saveSections({ _plan: plan }).catch(() => {});
 }
