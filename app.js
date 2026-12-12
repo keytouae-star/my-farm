@@ -326,6 +326,10 @@ export function entryTitle(e) {
     }
     case "died": return name + ": " + e.count + " " + optLabel(FORMS.died.fields[0].opts, e.what);
     case "weighed": return name + (e.kind === "hens" ? " (hens)" : " (young roosters)") + ": " + [e.w1, e.w2, e.w3, e.w4].filter((x) => x).join(", ") + " kg";
+    case "jobDone": {
+      const st = calc.INCUBATOR_STEPS.find((x) => x[1] === Number(e.step));
+      return "Marked done: " + (st ? st[0] : "job") + ", eggs set " + dayMonthYear(e.setDate);
+    }
     case "candled": return name + ": group " + e.group + ", " + e.clear + " clear eggs";
     case "feedCount": return name + ": " + optLabel(FEEDS, e.feed) + ", " + e.bags + " bags in store";
     case "bought": return name + ": " + optLabel(FORMS.bought.fields[0].opts, e.what) + (e.qty ? " x" + e.qty : "") + (e.price != null ? ", " + money(e.price) : "");
@@ -580,7 +584,11 @@ function formScreen(type) {
       let res = null;
       if (src) await store.updateEntry(src.id, entry);
       else res = await store.addEntry(entry);
-      if (type === "candled") try { localStorage.setItem("myfarm-lastCandled", String(entry.date || today()).slice(0, 10)); } catch (_) {}
+      if (type === "candled") try {
+        const seen = JSON.parse(localStorage.getItem("myfarm-candledBy") || "{}");
+        seen[entry.group] = String(entry.date || today()).slice(0, 10);
+        localStorage.setItem("myfarm-candledBy", JSON.stringify(seen));
+      } catch (_) {}
       if (type === "incubatorBatch") try { localStorage.setItem("myfarm-lastSet", String(entry.date || today()).slice(0, 10)); } catch (_) {}
       editing = null;
       toast(src ? "Fixed" : res && res.queued ? "Saved on this phone. It is sent when the signal is back." : "Saved ✓");
@@ -636,7 +644,8 @@ function entryCard(e, opts = {}) {
         toast(err.message);
       }
     });
-    actions.append(edit, del);
+    if (FORMS[e.type]) actions.append(edit);
+    actions.append(del);
   } else {
     actions.remove();
   }
@@ -662,9 +671,12 @@ view("w/today", async () => {
     for (const g of groups) if (!rows.some((e) => e.type === "eggs" && e.group === g && e.date === t)) todo.push(["#/w/add/eggs", "Eggs: group " + g]);
     if (plan.roosterWeighDue && t >= plan.roosterWeighDue && !rows.some((e) => e.type === "weighed" && e.kind !== "hens")) todo.push(["#/w/add/weighed", "Weigh the 4 young roosters"]);
     if (plan.hensWeighDue && t >= plan.hensWeighDue && !rows.some((e) => e.type === "weighed" && e.kind === "hens")) todo.push(["#/w/add/weighed", "Weigh 3 or 4 hens"]);
-    let localCandled = "";
-    try { localCandled = localStorage.getItem("myfarm-lastCandled") || ""; } catch (_) {}
-    if ((plan.candle || []).some((d) => t >= d && t <= addDays(d, 6) && localCandled < d) && !rows.some((e) => e.type === "candled")) todo.push(["#/w/add/candled", "Candling: check the eggs in the incubator"]);
+    // Dec 12: stays until recorded, for each group.
+    let seen = {};
+    try { seen = JSON.parse(localStorage.getItem("myfarm-candledBy") || "{}"); } catch (_) {}
+    const toCandle = [...new Set((plan.candle || []).filter((c) => c && c.date && t >= c.date)
+      .flatMap((c) => c.groups.filter((g) => !((seen[g] || "") >= c.date) && !rows.some((e) => e.type === "candled" && e.group === g))))].sort();
+    if (toCandle.length) todo.push(["#/w/add/candled", "Candling: check the eggs, group " + toCandle.join(", ")]);
     let localSet = "";
     try { localSet = localStorage.getItem("myfarm-lastSet") || ""; } catch (_) {}
     const se = setEggsDue(plan.setEggs, rows, t, localSet);
@@ -704,7 +716,7 @@ async function loadAll() {
   const t = Date.parse(today() + "T00:00:00Z");
   const active = entries.filter((e) => e.type === "incubatorBatch" && (t - Date.parse(e.date + "T00:00:00Z")) / 86400000 <= 21);
   if (active.length && sections.incubators) {
-    const inc = (size) => active.filter((e) => String(e.incubator || "128") === size).reduce((a, e) => a + (Number(e.eggs) || 0), 0);
+    const inc = (size) => active.filter((e) => String(e.incubator || "128") === size).reduce((a, e) => a + eggsInside(e, entries), 0);
     sections.incubators.running = inc("128");
     if (inc("400")) sections.incubators.running400 = inc("400");
   }
@@ -747,6 +759,11 @@ function thisMonth(entries) {
 function badgeEl(badge) {
   if (!badge) return el('<span class="badge watch" style="visibility:hidden">—</span>');
   return el(`<span class="badge ${badge}">${badge[0].toUpperCase() + badge.slice(1)}</span>`);
+}
+
+// Eggs still in the incubator: the ones set, less the clear ones taken out at candling.
+function eggsInside(batch, entries) {
+  return Math.max(0, (Number(batch.eggs) || 0) - calc.batchStats({ batch, entries }).clear);
 }
 
 // ---- owner screen 1: home ----
@@ -866,10 +883,19 @@ view("home", async () => {
         `<p><span class="badge watch">Feed</span> ${FEED_NAME[r.feed]} feed: ${r.perBird} g a bird a day, usual ${r.low}–${r.high} g <a href="#/section/${r.feed === "layer" ? "chickens" : "chicks"}">see why</a></p>`
       ));
     }
-    for (const r of due.slice(0, 6)) {
-      card.querySelector("[data-alerts]").append(el(
-        `<p><span class="badge ${r.due ? "drop" : "watch"}">${r.due ? "Due" : "Soon"}</span> ${r.title} <span class="hint">${r.detail}</span></p>`
-      ));
+    for (const r of due) {
+      const line = el(`<p><span class="badge ${r.due ? "drop" : "watch"}">${r.due ? "Due" : "Soon"}</span> ${r.title} <span class="hint">${r.detail}</span></p>`);
+      if (r.step && r.due) {
+        const b = el('<button class="btn small" type="button">Done</button>');
+        b.addEventListener("click", async () => {
+          if (!confirm("Was this really done?\n" + r.title + "\n" + r.detail)) return;
+          b.disabled = true;
+          try { await store.addEntry({ type: "jobDone", section: "incubators", setDate: r.setDate, step: r.step }); toast("Marked done ✓"); render(); }
+          catch (err) { b.disabled = false; toast(err.message); }
+        });
+        line.append(" ", b);
+      }
+      card.querySelector("[data-alerts]").append(line);
     }
     for (const a of alerts.slice(0, 6)) {
       card.querySelector("[data-alerts]").append(el(
@@ -953,13 +979,14 @@ function savePlanForWorker(data) {
   const t = today();
   // Dec 3: candling days 7 and 14 for every batch still inside, until they are recorded.
   const active = data.entries.filter((e) => e.type === "incubatorBatch" && addDays(String(e.date).slice(0, 10), 21) >= t);
-  const candle = [...new Set(active.flatMap((e) => calc.incubatorSteps(data.entries, String(e.date).slice(0, 10))
-    .filter((x) => (x.day === 7 || x.day === 14) && !x.done).map((x) => x.date)))].sort();
+  const sets = [...new Set(data.entries.filter((e) => e.type === "incubatorBatch").map((e) => String(e.date).slice(0, 10)))].sort();
+  const candle = sets.flatMap((d) => calc.incubatorSteps(data.entries, d)
+    .filter((x) => (x.day === 7 || x.day === 14) && !x.done).map((x) => ({ date: x.date, groups: x.waiting })));
   const inNow = {};
   for (const e of active) {
     const k = e.incubator || "128";
     inNow[k] = inNow[k] || { eggs: 0, hatch: "" };
-    inNow[k].eggs += Number(e.eggs) || 0;
+    inNow[k].eggs += eggsInside(e, data.entries);
     const h = addDays(String(e.date).slice(0, 10), 21);
     if (!inNow[k].hatch || h > inNow[k].hatch) inNow[k].hatch = h;
   }
@@ -1575,7 +1602,7 @@ view("incubators", async () => {
 
   // Dec 3: the dates for every batch still inside (and one week after hatch), always shown.
   const setDays = [...new Set(data.entries.filter((e) => e.type === "incubatorBatch").map((e) => String(e.date).slice(0, 10)))]
-    .filter((d) => addDays(d, 28) >= today()).sort();
+    .filter((d) => addDays(d, 28) >= today() || calc.incubatorSteps(data.entries, d).some((s) => !s.done)).sort();
   if (setDays.length) {
     const dates = el('<div class="card stack"><h3>Dates</h3></div>');
     for (const d of setDays) {
@@ -1583,12 +1610,12 @@ view("incubators", async () => {
       dates.append(el(`<p><strong>Eggs set ${dayMonthYear(d)}</strong> · ${eggs} eggs</p>`));
       for (const st of calc.incubatorSteps(data.entries, d)) {
         const left = Math.round((Date.parse(st.date) - Date.parse(today())) / 86400000);
-        const state = st.done ? "✓ done" : left > 0 ? "in " + left + " day" + (left === 1 ? "" : "s") : left === 0 ? "today" : st.done === false ? "late, do it now" : "passed";
-        const badge = st.done ? "keep" : left <= 0 && st.done === false ? "drop" : "watch";
+        const state = st.done ? "✓ done" : left > 0 ? "in " + left + " day" + (left === 1 ? "" : "s") : (left === 0 ? "today" : "late, do it now") + (st.partly ? ": group " + st.waiting.join(", ") : "");
+        const badge = st.done ? "keep" : left <= 0 ? "drop" : "watch";
         dates.append(el(`<p class="spread"><span>${st.label} · day ${st.day} · ${dayMonthYear(st.date)}</span><span class="badge ${badge}">${state}</span></p>`));
       }
     }
-    dates.append(el('<p class="hint">Candling: count the clear (failed) eggs and take them out. Candling 1: Fix the batch. Candling 2: Add entry → Candling.</p>'));
+    dates.append(el('<p class="hint">Candling: count the clear (failed) eggs and take them out. Candling 1: Fix the batch. Candling 2: Add entry → Candling, once for each group. A late job stays until it is recorded or you tap Done on the home screen.</p>'));
     box.append(dates);
   }
 

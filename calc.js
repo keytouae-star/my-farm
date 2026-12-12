@@ -461,7 +461,9 @@ export function sectionStats({ entries = [], section, settings = {}, shopPrices 
     if (kind === "rooster") {
       // counts.males is the live count (liveCounts): males still here. Sold ones already left it
       // and the dead ones are gone from both, so males raised and still alive = here + sold.
-      denom = (Number(counts && counts.males) || 0) + n;
+      // Dec 12: young birds not yet sexed share the costs too; about half of them will be roosters.
+      const unsexed = (Number(counts && counts.starter) || 0) + (Number(counts && counts.grower) || 0);
+      denom = (Number(counts && counts.males) || 0) + n + Math.floor(unsexed / 2);
     }
     costByKind[kind] = denom ? round2(costs / denom) : 0;
   }
@@ -522,7 +524,7 @@ export function batchStats({ batch = {}, entries = [], costPerEgg = 0, incubator
   // Clear eggs: candling 1 (day 7) is typed on the batch by the owner or a worker "candled" entry (days 4-11);
   // candling 2 (day 14, Dec 3) adds worker/owner "candled" entries from days 12-21.
   const cAge = (e) => (Date.parse(String(e.date).slice(0, 10)) - Date.parse(String(batch.date).slice(0, 10))) / 86400000;
-  const candled = entries.filter((e) => e.type === "candled" && e.group === batch.group);
+  const candled = entries.filter((e) => e.type === "candled" && e.group === batch.group && candleSetDate(entries, e) === String(batch.date).slice(0, 10));
   const sumIn = (a, b) => candled.filter((e) => cAge(e) >= a && cAge(e) <= b).reduce((t, e) => t + (Number(e.clear) || 0), 0);
   const typed = batch.clear !== undefined && batch.clear !== null && batch.clear !== "";
   const clear = (typed ? Number(batch.clear) || 0 : sumIn(0, 11)) + sumIn(12, 21);
@@ -545,8 +547,10 @@ export function batchStats({ batch = {}, entries = [], costPerEgg = 0, incubator
   const died = entries
     .filter((e) => e.type === "died" && e.section === "chicks" && inHatch(e))
     .reduce((a, e) => a + (Number(e.count) || 0), 0);
+  // Dec 12: chick feed belongs to a batch only from the day its chicks hatched.
+  const firstHatch = entries.filter((e) => e.type === "born" && e.kind === "chicks" && inHatch(e)).map(dayOf).sort()[0];
   const feed = entries
-    .filter((e) => e.type === "bought" && e.section === "chicks" && inBatch(e))
+    .filter((e) => e.type === "bought" && e.section === "chicks" && inBatch(e) && firstHatch && dayOf(e) >= firstHatch)
     .reduce((a, e) => a + (Number(e.price) || 0), 0);
   const myHatched = Math.round(hatched * share);
   const myDied = Math.round(died * share);
@@ -598,19 +602,35 @@ export function monthlySummary({ stats = [] }) {
 // PLAN §7: what is due. Pure: give it the entries and today's date, it returns the list.
 // Dec 3: the steps of one incubator day (all batches set that date), with done ticks where the app can tell.
 export const INCUBATOR_STEPS = [["Candling 1", 7], ["Candling 2", 14], ["Stop turning, raise humidity", 18], ["Hatch", 21]];
+const dayOf = (e) => String(e.date).slice(0, 10);
+const plusDays = (d, n) => new Date(Date.parse(String(d).slice(0, 10) + "T00:00:00Z") + n * 86400000).toISOString().slice(0, 10);
+const ageFrom = (set, d) => (Date.parse(String(d).slice(0, 10)) - Date.parse(set)) / 86400000;
+
+// Dec 12: one "candled" entry counts for ONE set date only: the one whose day 7 or day 14 is closest.
+export function candleSetDate(entries, c) {
+  const dist = (set) => Math.min(Math.abs(ageFrom(set, c.date) - 7), Math.abs(ageFrom(set, c.date) - 14));
+  return entries
+    .filter((e) => e.type === "incubatorBatch" && e.group === c.group && ageFrom(dayOf(e), c.date) >= 0 && ageFrom(dayOf(e), c.date) <= 21)
+    .map(dayOf).sort().sort((a, b) => dist(a) - dist(b))[0] || "";
+}
+
+// Dec 12: a step is done only when recorded: candling for EVERY group of that day, or a "jobDone" tick.
 export function incubatorSteps(entries, setDate) {
   const d0 = String(setDate).slice(0, 10);
-  const add = (n) => new Date(Date.parse(d0 + "T00:00:00Z") + n * 86400000).toISOString().slice(0, 10);
-  const day = (e) => String(e.date).slice(0, 10);
-  const batches = entries.filter((e) => e.type === "incubatorBatch" && day(e) === d0);
-  const groups = new Set(batches.map((b) => b.group));
-  const candledIn = (a, b) => entries.some((e) => e.type === "candled" && groups.has(e.group) && day(e) >= add(a) && day(e) <= add(b));
+  const batches = entries.filter((e) => e.type === "incubatorBatch" && dayOf(e) === d0);
+  const groups = [...new Set(batches.map((b) => b.group))].sort();
+  const candled = (g, a, b) => entries.some((e) => e.type === "candled" && e.group === g
+    && ageFrom(d0, e.date) >= a && ageFrom(d0, e.date) <= b && candleSetDate(entries, e) === d0);
+  const typed = (g) => batches.some((b) => b.group === g && b.clear !== undefined && b.clear !== null && b.clear !== "");
   return INCUBATOR_STEPS.map(([label, n]) => {
-    let done = null;
-    if (n === 7) done = batches.some((b) => b.clear !== undefined && b.clear !== null && b.clear !== "") || candledIn(0, 11);
-    if (n === 14) done = candledIn(12, 17);
-    if (n === 21) done = entries.some((e) => e.type === "born" && e.kind === "chicks" && day(e) >= add(18) && day(e) <= add(25));
-    return { label, day: n, date: add(n), done };
+    const ticked = entries.some((e) => e.type === "jobDone" && e.setDate === d0 && Number(e.step) === n);
+    let waiting = [];
+    if (n === 7) waiting = groups.filter((g) => !typed(g) && !candled(g, 0, 11));
+    if (n === 14) waiting = groups.filter((g) => !candled(g, 12, 21));
+    let done = ticked;
+    if (!done && (n === 7 || n === 14)) done = groups.length > 0 && !waiting.length;
+    if (!done && n === 21) done = entries.some((e) => e.type === "born" && e.kind === "chicks" && dayOf(e) >= plusDays(d0, 18) && dayOf(e) <= plusDays(d0, 25));
+    return { label, day: n, date: plusDays(d0, n), done, waiting: done ? [] : waiting, partly: !done && waiting.length > 0 && waiting.length < groups.length };
   });
 }
 
@@ -620,9 +640,10 @@ export function reminders({ entries = [], settings = {}, now = new Date() }) {
   const parse = (d) => new Date(String(d).slice(0, 10) + "T00:00:00");
   const daysTo = (d) => Math.round((d - today) / dayMs);
   const out = [];
-  const push = (kind, days, title, detail) => {
-    if (days > 7 || days < -7) return;
-    out.push({ kind, days, title, detail, due: days <= 0 });
+  // Dec 12: a late job stays on the list until it is recorded. Only far-off ones are left out.
+  const push = (kind, days, title, detail, extra = {}) => {
+    if (days > 7) return;
+    out.push({ kind, days, title, detail, due: days <= 0, ...extra });
   };
 
   // Batches set the same day (one per group) get one reminder with their eggs added up.
@@ -634,17 +655,21 @@ export function reminders({ entries = [], settings = {}, now = new Date() }) {
   }
   for (const b of Object.values(byDay)) {
     const set = parse(b.date);
-    for (const { label, day, done } of incubatorSteps(entries, b.date)) {
+    for (const { label, day, done, waiting, partly } of incubatorSteps(entries, b.date)) {
       if (done) continue;
       const left = daysTo(new Date(set.getTime() + day * dayMs));
       push("incubator", left, label + (left < 0 ? " was due " + -left + " days ago" : left === 0 ? " today" : " in " + left + " days"),
-        b.eggs + " eggs set " + fmtDate(b.date));
+        b.eggs + " eggs set " + fmtDate(b.date) + (partly ? " · still to record: group " + waiting.join(", ") : ""),
+        { setDate: String(b.date).slice(0, 10), step: day });
     }
   }
 
-  const born = entries.filter((e) => e.type === "born" && e.kind === "chicks").map((e) => e.date).sort().pop();
+  // The oldest hatch with no "Baby chicks → Medium" move around or after its due date.
+  const weeks = Number(settings.stageAges && settings.stageAges.starterWeeks) || 4;
+  const moves = entries.filter((e) => e.type === "moved" && e.from === "starter").map(dayOf);
+  const born = entries.filter((e) => e.type === "born" && e.kind === "chicks").map(dayOf).sort()
+    .find((d) => !moves.some((m) => m >= plusDays(d, weeks * 7 - 7)));
   if (born) {
-    const weeks = Number(settings.stageAges && settings.stageAges.starterWeeks) || 4;
     const left = daysTo(new Date(parse(born).getTime() + weeks * 7 * dayMs));
     push("chicks", left, "Move the chicks to the grower stage" + (left < 0 ? " (late)" : ""), "Hatched " + fmtDate(born));
   }

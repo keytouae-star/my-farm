@@ -7,7 +7,7 @@ export const DEMO_KEY = "myfarm-demo";
 export const EDIT_WINDOW_MS = 10 * 60 * 1000;
 
 export const WORKER_TYPES = ["eggs", "figs", "born", "moved", "died", "weighed", "bought", "openedFeed", "sold", "home", "salaryFromSales", "candled", "incubatorBatch", "rentMoney", "salaryFromRent"];
-export const OWNER_TYPES = ["bill", "salaryPaid", "spentBefore", "oldSpend", "incubatorBatch", "health", "feedCount"];
+export const OWNER_TYPES = ["bill", "salaryPaid", "spentBefore", "oldSpend", "incubatorBatch", "health", "feedCount", "jobDone"];
 export const MONEY_FIELDS = ["price", "amount", "cost", "value", "shopPrice", "margin", "total", "paid"];
 
 export const DEFAULT_SETTINGS = {
