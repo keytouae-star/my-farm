@@ -310,7 +310,9 @@ function stripMoney(row) {
 export async function addEntry(entry) {
   const user = requireUser(await currentUser());
   if (!entry.type) throw new Error("Entry needs a type");
-  if (user.role !== "owner" && OWNER_TYPES.includes(entry.type)) throw new Error("Only the owner can add this");
+  // Dec 17: "Eggs put in the incubator" is in both lists on purpose (the owner types the clear eggs;
+  // the worker may set the eggs). A worker type is never blocked here; the database rules agree.
+  if (user.role !== "owner" && OWNER_TYPES.includes(entry.type) && !WORKER_TYPES.includes(entry.type)) throw new Error("Only the owner can add this");
   const row = { ...entry, date: entry.date || localToday(), at: entry.at || new Date().toISOString(), by: user.uid, byName: user.name };
   row.atMs = new Date(row.at).getTime();
   delete row.id;
