@@ -332,6 +332,7 @@ export function entryTitle(e) {
       return "Marked done: " + (st ? st[0] : "job") + ", eggs set " + dayMonthYear(e.setDate);
     }
     case "candled": return name + ": group " + e.group + ", " + e.clear + " clear eggs" + (e.setDate ? ", eggs set " + dayMonthYear(e.setDate) : "");
+    case "countFix": return "Count fixed: " + e.label + " " + e.was + " → " + e.count;
     case "feedCount": return name + ": " + optLabel(FEEDS, e.feed) + ", " + e.bags + " bags in store";
     case "bought": return name + ": " + optLabel(FORMS.bought.fields[0].opts, e.what) + (e.qty ? " x" + e.qty : "") + (e.price != null ? ", " + money(e.price) : "");
     case "openedFeed": return name + ": " + optLabel(FEEDS, e.feed);
@@ -399,6 +400,31 @@ export function setEggsDue(se, rows, t, localSet = "") {
   if (age >= (se.days || 6)) return "Put the eggs in the incubator (oldest egg is " + age + " days old)";
   if (count >= (se.max || 40)) return "Put the eggs in the incubator (" + count + " eggs saved)";
   return "";
+}
+
+// Dec 31: a candling can't take out more eggs than that group has in that batch.
+async function candleLimit(e, src) {
+  if (e.type === "incubatorBatch") {
+    return Number(e.clear) > Number(e.eggs) ? `You put in ${e.eggs} eggs, so ${e.clear} can't be bad.` : "";
+  }
+  if (e.type !== "candled") return "";
+  let left = null, back = 0, set = e.setDate;
+  try {
+    if (me.role === "owner") {
+      const all = await store.listEntries();
+      left = calc.eggsLeftToCandle(all, src && src.id);
+      // The form may not know which eggs yet: take the batch this candling would be counted on.
+      set = set || calc.candleSetDate(all, e);
+    } else {
+      // The worker can't read old entries: the owner's app leaves him the numbers in the plan.
+      left = ((await store.getSections())._plan || {}).left || null;
+      if (src && src.setDate === e.setDate && src.group === e.group) back = Number(src.clear) || 0;
+    }
+  } catch (_) { return ""; /* offline: skip */ }
+  if (!set || !left || !Object.keys(left).some((k) => k.startsWith(set + "|"))) return "";
+  const max = (left[set + "|" + e.group] || 0) + back;
+  if (Number(e.clear) <= max) return "";
+  return `Group ${e.group} has only ${max} egg${max === 1 ? "" : "s"} from ${dayMonthYear(set)} in the incubator. You wrote ${e.clear}. Check the group.`;
 }
 
 // Nov 25: catch the common slips before they spoil the numbers. Simple English for the worker.
@@ -611,6 +637,9 @@ function formScreen(type) {
     const key = f.fields[0] && SECTION_FOR[type] ? f.fields[0].k : null;
     entry.section = type === "spentBefore" ? data.section : f.section || (key ? SECTION_FOR[type](data[key]) : "farm");
     if (type === "moved") { const m = MOVES.find((x) => x[0] === data.move); if (m) entry.section = m[4]; }
+    // Dec 31: impossible numbers are refused, not just questioned.
+    const stop = await candleLimit(entry, src);
+    if (stop) return showMsg("⚠ NOT SAVED. " + stop);
     // Likely typo? Say so once; a second tap on "Save anyway" saves it as it is.
     const warn = await entryWarning(entry);
     const sig = JSON.stringify(entry);
@@ -1086,7 +1115,8 @@ function savePlanForWorker(data) {
   const steps = setDays.flatMap((d) => calc.incubatorSteps(data.entries, d).filter((s) => (s.day === 18 || s.day === 21) && !s.done)
     .map((s) => ({ date: s.date, title: s.label + ": eggs set " + dayMonthYear(d), setDate: d, day: s.day })));
   const feed = calc.feedChanges(data.entries, data.settings);
-  const plan = { roosterWeighDue: rw ? addDays(rw, 14) : "", hensWeighDue: hw ? addDays(hw, 30) : "", candle, setEggs, inNow, steps, feed,
+  const left = calc.eggsLeftToCandle(data.entries);
+  const plan = { left, roosterWeighDue: rw ? addDays(rw, 14) : "", hensWeighDue: hw ? addDays(hw, 30) : "", candle, setEggs, inNow, steps, feed,
     ticks: data.entries.filter((e) => e.type === "jobDone").sort((a, b) => String(a.at).localeCompare(String(b.at))).map((e) => e.id).slice(-40) };
   if (JSON.stringify(plan) === JSON.stringify((data.baseSections || {})._plan || null)) return;
   store.saveSections({ _plan: plan }).catch(() => {});
@@ -1167,6 +1197,51 @@ function countLines(id, sec) {
   return [];
 }
 
+// Dec 31: fix one number without redoing the whole setup. Saved as an entry, so it shows who,
+// when and the old number, and deleting it undoes the fix.
+const FIXABLE = {
+  chickens: ["A", "B", "C"].flatMap((g) => [[g, "roosters", "Group " + g + " roosters"], [g, "hens", "Group " + g + " hens"]]),
+  chicks: [["", "starter", "Baby chicks"], ["", "grower", "Medium chickens"], ["", "males", "Grown roosters"], ["", "females", "Grown hens"]],
+  pigeons: [["", "males", "Male pigeons"], ["", "females", "Female pigeons"], ["", "young", "Young pigeons"], ["", "flying", "Flying pigeons"]],
+  rabbits: [["", "males", "Male rabbits"], ["", "females", "Female rabbits"], ["", "young", "Young rabbits"]],
+  tilapia: [["", "ponds", "Fish ponds"]],
+  figs: [["", "trees", "Fig trees"]],
+};
+
+function fixCountBox(id, sec) {
+  const wrap = el('<div class="stack"></div>');
+  const open = el('<button class="btn block" type="button">Fix count</button>');
+  const form = el(`<form class="stack" novalidate hidden>
+    <div class="field"><label for="fixWhich">Which number is wrong?</label><select class="input" id="fixWhich"></select></div>
+    <div class="field"><label for="fixNew">How many are there really?</label><input class="input" id="fixNew" type="number" inputmode="numeric" min="0" step="1"></div>
+    <p class="hint" aria-live="polite"></p>
+    <button class="btn primary block" type="submit">Save count</button>
+  </form>`);
+  const which = form.querySelector("#fixWhich"), input = form.querySelector("#fixNew"), msg = form.querySelector("p");
+  const now = ([g, key]) => Number((g ? ((sec.groups || {})[g] || {}) : sec)[key]) || 0;
+  FIXABLE[id].forEach((row, i) => which.append(el(`<option value="${i}">${row[2]} (now ${now(row)})</option>`)));
+  open.addEventListener("click", () => { form.hidden = !form.hidden; });
+  form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const row = FIXABLE[id][Number(which.value)];
+    const raw = input.value.trim(), count = Number(raw);
+    if (!raw || !Number.isInteger(count) || count < 0) { msg.textContent = "Write a whole number, 0 or more."; return; }
+    if (count === now(row)) { msg.textContent = "That is already the number."; return; }
+    const button = form.querySelector("button");
+    button.disabled = true;
+    try {
+      await store.addEntry({ type: "countFix", section: id, group: row[0], key: row[1], label: row[2], was: now(row), count, date: today(), note: "" });
+      toast("Count fixed");
+      render();
+    } catch (e) {
+      button.disabled = false;
+      msg.textContent = e.message;
+    }
+  });
+  wrap.append(open, form);
+  return wrap;
+}
+
 view("section", async (id) => {
   const data = await loadAll();
   const sec = data.sections[id] || (id === "farm" ? { name: "Farm general" } : undefined);
@@ -1215,6 +1290,7 @@ view("section", async (id) => {
   if (counts.length) {
     const card = el('<div class="card stack"><h3>Counts</h3></div>');
     for (const c of counts) card.append(el(`<p class="hint">${c}</p>`));
+    if (FIXABLE[id]) card.append(fixCountBox(id, sec));
     box.append(card);
   }
 
