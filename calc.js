@@ -467,12 +467,20 @@ export function sectionStats({ entries = [], section, settings = {}, shopPrices 
     }
     costByKind[kind] = denom ? round2(costs / denom) : 0;
   }
-  const perUnit = mainKind ? costByKind[mainKind] : 0;
+  let priceKind = mainKind;
+  let perUnit = mainKind ? costByKind[mainKind] : 0;
+  // Pigeons are priced per flying bird (PLAN §5), never per bird that happened to die.
+  if (section === "pigeons") {
+    perUnit = pigeonStats({ entries: rows, counts: counts || {} }).floorPrice;
+    delete costByKind.pigeons;
+    costByKind.pigeon = perUnit;
+    priceKind = "pigeon";
+  }
   const first = realRows.map((e) => e.date).filter(Boolean).sort()[0];
   const monthCount = months.size;
   return {
     section, entries: realRows.length, sales: round2(sales), costs: round2(costs), home: homeVal,
-    cash, benefit: round2(cash + homeVal), units, unitsByKind: byKind, mainKind, costByKind,
+    cash, benefit: round2(cash + homeVal), units, unitsByKind: byKind, mainKind: priceKind, costByKind,
     died, eggs, costPerUnit: perUnit,
     months: monthCount, weeks: weeksBasedOn(first),
     badge: keepWatchDrop({ months: monthCount, cash, home: homeVal }),
@@ -572,7 +580,11 @@ export function pigeonStats({ entries = [], counts = {}, year = new Date().getFu
   const costs = rows.filter((e) => ["bought", "bill", "health", "share"].includes(e.type)).reduce((a, e) => a + (Number(e.price ?? e.amount ?? e.cost) || 0), 0);
   const sales = rows.filter((e) => e.type === "sold").reduce((a, e) => a + (Number(e.price) || 0), 0);
   const flying = Number(counts.flying) || 0;
-  return { costs: round2(costs), sales: round2(sales), flying, floorPrice: flying ? round2(costs / flying) : 0 };
+  // Birds already sold or eaten this year still carry their share of the year's costs.
+  const gone = rows.filter((e) => (e.type === "sold" || e.type === "home") && e.what === "pigeon")
+    .reduce((a, e) => a + (Number(e.count) || 0), 0);
+  const birds = flying + gone;
+  return { costs: round2(costs), sales: round2(sales), flying, floorPrice: birds ? round2(costs / birds) : 0 };
 }
 
 // PLAN §6 screen 6: what a number of ducks would cost to buy and to keep.
@@ -594,7 +606,7 @@ export function ducksPlan({ count = 0, priceEach = 40, monthlyLayerFeed = 0, hea
 
 // PLAN §6 screen 8: the month's numbers for every section, best and worst.
 export function monthlySummary({ stats = [] }) {
-  const rows = stats.filter((s) => s.entries > 0).map((s) => ({ section: s.section, cash: s.cash, home: s.home, benefit: s.benefit }));
+  const rows = stats.filter((s) => s.entries > 0 || s.cash || s.home).map((s) => ({ section: s.section, cash: s.cash, home: s.home, benefit: s.benefit }));
   const sorted = [...rows].sort((a, b) => b.benefit - a.benefit);
   return { rows, best: sorted[0] || null, worst: sorted[sorted.length - 1] || null };
 }
