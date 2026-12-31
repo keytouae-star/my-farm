@@ -284,6 +284,10 @@ export function liveCounts({ sections = {}, entries = [], sinceMs = null }) {
       if (e.what === "chicks") take([[ch, "starter"], [ch, "grower"], [ch, "males"], [ch, "females"]], count);
       if (e.what === "pigeons") take([[pg, "young"], [pg, "flying"], [pg, "males"], [pg, "females"]], count);
       if (e.what === "rabbits") take([[rb, "young"], [rb, "males"], [rb, "females"]], count);
+    } else if (e.type === "countFix") {
+      // The owner counted the animals: from here on the count is what was counted.
+      const b = e.group ? (groups[e.group] = groups[e.group] || {}) : box(e.section);
+      b[e.key] = count;
     } else if (e.type === "sold" || e.type === "home") {
       if (e.what === "rooster" || e.what === "bird") take([[ch, "males"]], count);
       if (e.what === "pigeon") take([[pg, "flying"], [pg, "young"]], count);
@@ -428,7 +432,7 @@ export function goalSteps({ monthCash = 0, profitToDate = 0, startBehind = 0, to
 // PLAN §5 and §6: one section's numbers for a period, from its entries.
 export function sectionStats({ entries = [], section, settings = {}, shopPrices = {}, counts = null }) {
   const rows = entries.filter((e) => (e.section || "farm") === section);
-  const realRows = rows.filter((e) => e.type !== "share");
+  const realRows = rows.filter((e) => e.type !== "share" && e.type !== "countFix");
   let sales = 0, costs = 0, home = 0, died = 0, eggs = 0;
   const byKind = {};
   const bump = (kind, n) => { byKind[kind] = (byKind[kind] || 0) + (Number(n) || 0); };
@@ -617,6 +621,27 @@ export const INCUBATOR_STEPS = [["Candling 1", 7], ["Candling 2", 14], ["Stop tu
 const dayOf = (e) => String(e.date).slice(0, 10);
 const plusDays = (d, n) => new Date(Date.parse(String(d).slice(0, 10) + "T00:00:00Z") + n * 86400000).toISOString().slice(0, 10);
 const ageFrom = (set, d) => (Date.parse(String(d).slice(0, 10)) - Date.parse(set)) / 86400000;
+
+// Dec 31: how many eggs of each set date + group are not yet counted as clear, so a candling
+// can never take out more eggs than were put in. skipId = the entry being fixed.
+export function eggsLeftToCandle(entries, skipId = null) {
+  const rows = entries.filter((e) => !skipId || e.id !== skipId);
+  const left = {}, typed = {};
+  for (const b of rows.filter((e) => e.type === "incubatorBatch")) {
+    const key = dayOf(b) + "|" + b.group;
+    const hasClear = b.clear !== undefined && b.clear !== null && b.clear !== "";
+    left[key] = (left[key] || 0) + (Number(b.eggs) || 0) - (hasClear ? Number(b.clear) || 0 : 0);
+    if (hasClear) typed[key] = true;
+  }
+  for (const c of rows.filter((e) => e.type === "candled")) {
+    const set = candleSetDate(rows, c), key = set + "|" + c.group;
+    const age = c.step ? Number(c.step) : ageFrom(set, c.date);
+    if (!(key in left) || (typed[key] && age < 12)) continue;
+    left[key] -= Number(c.clear) || 0;
+  }
+  for (const k of Object.keys(left)) left[k] = Math.max(0, left[k]);
+  return left;
+}
 
 // Dec 12: one "candled" entry counts for ONE set date only: the one whose day 7 or day 14 is closest.
 export function candleSetDate(entries, c) {
