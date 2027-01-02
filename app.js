@@ -264,7 +264,8 @@ export const FORMS = {
     { k: "count", l: "How many", t: "number", req: true },
   ] },
   weighed: { title: "Weighed birds", icon: "scale", section: "chickens", fields: [
-    { k: "kind", l: "Which birds", t: "seg", opts: [["roosters", "Young roosters"], ["hens", "Hens"]], req: true },
+    { k: "kind", l: "Which birds", t: "seg", opts: [["roosters", "Male"], ["hens", "Female"]], req: true },
+    { k: "group", l: "Which group", t: "seg", opts: GROUPS, req: true },
     { k: "w1", l: "Bird 1 (kg)", t: "number", step: "0.01" },
     { k: "w2", l: "Bird 2 (kg)", t: "number", step: "0.01" },
     { k: "w3", l: "Bird 3 (kg)", t: "number", step: "0.01" },
@@ -279,9 +280,9 @@ export const FORMS = {
     { k: "feed", l: "Which feed", t: "seg", opts: FEEDS, req: true },
   ] },
   sold: { title: "Sold", icon: "coin", section: "", fields: [
-    { k: "what", l: "What did you sell", t: "select", req: true, opts: [["rooster", "Rooster"], ["pigeon", "Pigeon"], ["rabbit", "Rabbit"], ["tilapia", "Tilapia"], ["eggs", "Eggs"], ["figs", "Figs"]] },
+    { k: "what", l: "What did you sell", t: "select", req: true, opts: [["rooster", "Chicken"], ["pigeon", "Pigeon"], ["rabbit", "Rabbit"], ["tilapia", "Tilapia"], ["eggs", "Eggs"], ["figs", "Figs"]] },
     { k: "count", l: "How many", t: "number", req: true },
-    { k: "weightKg", l: "Weight (kg)", t: "number", step: "0.01" },
+    { k: "weightKg", l: "Weight in kg (all together, needed for chickens)", t: "number", step: "0.01" },
     { k: "price", l: "Price received (total for all)", t: "number", step: "0.01", req: true },
     { k: "buyer", l: "Buyer", t: "text" },
   ] },
@@ -325,7 +326,10 @@ export function entryTitle(e) {
       return name + ": " + what + (e.to === "grown" ? ", " + (e.males || 0) + " roosters, " + (e.females || 0) + " hens" : ", " + (Number(e.count) || (Number(e.males) || 0) + (Number(e.females) || 0)));
     }
     case "died": return name + ": " + e.count + " " + optLabel(FORMS.died.fields[0].opts, e.what);
-    case "weighed": return name + (e.kind === "hens" ? " (hens)" : " (young roosters)") + ": " + [e.w1, e.w2, e.w3, e.w4].filter((x) => x).join(", ") + " kg";
+    case "ringAdd": return "Bird ringed: " + e.colour + " " + e.number + " (" + (e.kind === "hens" ? "female" : "male") + ", group " + e.group + ")";
+    case "ringOut": return "Bird removed from the ring list: " + e.colour + " " + e.number;
+    case "weighed": if (e.ring) return "Weighed " + e.colour + " " + e.number + " (" + (e.kind === "hens" ? "female" : "male") + ", group " + e.group + "): " + e.w1 + " kg";
+      return name + (e.kind === "hens" ? " (female" : " (male") + (e.group ? ", group " + e.group : "") + "): " + [e.w1, e.w2, e.w3, e.w4].filter((x) => x).join(", ") + " kg";
     case "jobDone": {
       if (e.kind) return "Marked done: " + (e.kind === "layer" ? "Change the young hens to layer feed" : "Change the chicks to grower feed");
       const st = calc.INCUBATOR_STEPS.find((x) => x[1] === Number(e.step));
@@ -336,13 +340,14 @@ export function entryTitle(e) {
     case "feedCount": return name + ": " + optLabel(FEEDS, e.feed) + ", " + e.bags + " bags in store";
     case "bought": return name + ": " + optLabel(FORMS.bought.fields[0].opts, e.what) + (e.qty ? " x" + e.qty : "") + (e.price != null ? ", " + money(e.price) : "");
     case "openedFeed": return name + ": " + optLabel(FEEDS, e.feed);
-    case "sold": return name + ": " + e.count + " " + optLabel(FORMS.sold.fields[0].opts, e.what) + (e.price != null ? ", " + money(e.price) : "");
+    case "sold": return name + ": " + e.count + " " + optLabel(FORMS.sold.fields[0].opts, e.what) + (e.weightKg ? ", " + e.weightKg + " kg" : "") + (e.price != null ? ", " + money(e.price) : "") + (e.price && e.weightKg ? " (" + money(e.price / e.weightKg) + " per kg)" : "");
     case "home": return name + ": " + e.count + " " + optLabel(FORMS.home.fields[0].opts, e.what);
     case "salaryFromSales": return name + (e.amount != null ? ": " + money(e.amount) : "");
     case "bill": return name + ": " + optLabel(FORMS.bill.fields[0].opts, e.kind) + ", " + money(e.amount);
     case "salaryPaid": return name + ": " + money(e.amount) + (e.paidFrom === "rent" ? " from rent money" : "");
     case "rentMoney": return name + (e.amount != null ? ": " + money(e.amount) : "") + (e.paidUpTo ? ", up to " + dayMonthYear(e.paidUpTo + "-01").replace(/^\d+ /, "") : "");
     case "salaryFromRent": return name + (e.amount != null ? ": " + money(e.amount) : "");
+    case "cashGiven": case "cashBack": case "cashCount": return name + (e.amount != null ? ": " + money(e.amount) : "");
     case "spentBefore": return name + ": " + optLabel(FORMS.spentBefore.fields[0].opts, e.section) + ", " + money(e.amount);
     case "oldSpend": return name + ": " + (e.what || "old equipment") + ", " + money(e.amount);
     case "health": return name + ": " + optLabel(FORMS.health.fields[0].opts, e.group) + ", " + e.what + (e.cost != null ? ", " + money(e.cost) : "");
@@ -380,8 +385,167 @@ async function addScreen(type) {
     grid.append(b);
   }
   box.append(grid);
+  box.append(el(`<a class="btn block" href="${me.role === "owner" ? "#/ringed" : "#/w/ringed"}">Ringed birds: weigh each bird</a>`));
   return box;
 }
+
+// ---- ringed birds: one ring per bird, its weight every 2 weeks ----
+
+// name, colour on screen
+const RING_COLOURS = { red: "#d32f2f", blue: "#1e88e5", green: "#2e9e44", yellow: "#f2c200", purple: "#8e44ad", black: "#222", white: "#fff" };
+const RING_GROUP_COLOUR = { A: "red", B: "blue", C: "green" };
+let ringGroup = "A";
+
+const ringName = (b) => b.colour[0].toUpperCase() + b.colour.slice(1) + " " + b.number;
+
+async function ringScreen() {
+  const owner = me.role === "owner";
+  let birds = [];
+  if (owner) {
+    const data = await loadAll();
+    birds = calc.ringBirds(data.entries);
+    savePlanForWorker(data);
+  } else {
+    // The worker can't read old entries: the list comes from the plan, today's weights from his own entries.
+    const plan = (await store.getSections())._plan || {};
+    const mine = await store.listEntries().catch(() => []);
+    birds = (plan.birds || []).map((b) => {
+      const w = mine.find((e) => e.type === "weighed" && e.ring && calc.ringKey(e) === calc.ringKey(b)); // newest first
+      return w ? { ...b, last: { date: w.date, kg: Number(w.w1) } } : b;
+    });
+  }
+
+  const box = el('<div class="stack"></div>');
+  box.append(el(`<div class="card"><div class="card-head"><a class="btn small quiet" href="${owner ? "#/home" : "#/w/add"}">${ICONS.back} Back</a></div>
+    <h2>Ringed birds</h2><p class="hint">Every 2 weeks, in the morning, before feeding. Write the kg next to the bird, then tap Save weights.</p></div>`));
+
+  const form = el('<form class="stack" novalidate></form>');
+  const inputs = [];
+  for (const [g, title] of GROUPS) {
+    const list = birds.filter((b) => b.group === g);
+    if (!list.length) continue;
+    const card = el(`<div class="card stack"><h3>${title}</h3></div>`);
+    if (owner) {
+      const avg = ["roosters", "hens"].map((kind) => {
+        const ch = list.filter((b) => b.kind === kind && b.change != null).map((b) => b.change);
+        return ch.length ? (kind === "hens" ? "Females " : "Males ") + grams(ch.reduce((a, c) => a + c, 0) / ch.length) : "";
+      }).filter(Boolean);
+      if (avg.length) card.append(el(`<p class="hint">Average change since the weighing before: ${avg.join(" · ")}</p>`));
+    }
+    for (const b of list) {
+      const row = el(`<div class="stack" style="gap:4px;border-top:1px solid #ddd;padding-top:8px">
+        <div class="spread"><strong><span aria-hidden="true" style="display:inline-block;width:14px;height:14px;border-radius:50%;border:1px solid #555;margin-right:6px;background:${RING_COLOURS[b.colour] || "#999"}"></span>${ringName(b)} · ${b.kind === "hens" ? "♀ female" : "♂ male"}</strong><span data-badge></span></div>
+        <span class="hint" data-last></span>
+        <div class="row" style="align-items:center"><input class="input" type="number" inputmode="decimal" min="0" step="0.01" placeholder="kg now" aria-label="Weight of ${ringName(b)} in kg" style="flex:1"></div>
+      </div>`);
+      row.querySelector("[data-last]").textContent = !b.last ? "Not weighed yet"
+        : "Last: " + b.last.kg + " kg on " + dayMonthYear(b.last.date)
+          + (owner && b.change != null ? " · " + grams(b.change) + " since " + dayMonthYear(b.prev.date) : "");
+      if (owner && b.change != null && b.change < 0.05) row.querySelector("[data-badge]").replaceWith(el(`<span class="badge ${b.change <= -0.05 ? "drop" : "watch"}">${b.change <= -0.05 ? "Lost weight" : "No gain"}</span>`));
+      inputs.push([b, row.querySelector("input")]);
+      if (owner) {
+        const out = el('<button class="btn small quiet" type="button">Remove</button>');
+        out.addEventListener("click", async () => {
+          if (!confirm("Remove " + ringName(b) + " from the list?\nUse this when the bird is sold, has died or lost its ring.")) return;
+          try {
+            await store.addEntry({ type: "ringOut", section: "chickens", group: b.group, colour: b.colour, number: b.number, date: today(), note: "" });
+            toast("Removed");
+            render();
+          } catch (e) { toast(e.message); }
+        });
+        row.querySelector(".row").append(out);
+      }
+      card.append(row);
+    }
+    form.append(card);
+  }
+
+  if (inputs.length) {
+    const saveCard = el('<div class="card stack"><div class="field"><label for="ringDate">Date weighed</label><input class="input" id="ringDate" type="date"></div></div>');
+    saveCard.querySelector("input").value = today();
+    const msg = el('<p class="hint" aria-live="polite" style="color:#b00020;font-weight:600"></p>');
+    const save = el('<button class="btn primary block" type="submit">Save weights</button>');
+    saveCard.append(msg, save);
+    form.append(saveCard);
+    let warned = "";
+    form.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const date = saveCard.querySelector("#ringDate").value;
+      const filled = inputs.map(([b, i]) => [b, Number(i.value), i]).filter(([, , i]) => i.value.trim() !== "");
+      if (!date || date > today()) { msg.textContent = "Please choose a date, today or earlier."; return; }
+      if (!filled.length) { msg.textContent = "Write the weight of at least one bird."; return; }
+      const bad = filled.find(([, kg]) => !(kg > 0 && kg <= 10));
+      if (bad) { msg.textContent = "NOT SAVED. Check the weight of " + ringName(bad[0]) + ": write it in kg, for example 1.25."; return; }
+      const odd = filled.filter(([b, kg]) => b.last && Math.abs(kg - b.last.kg) > 0.7).map(([b, kg]) => ringName(b) + " " + b.last.kg + " → " + kg);
+      const sig = date + JSON.stringify(filled.map(([b, kg]) => [calc.ringKey(b), kg]));
+      if (odd.length && warned !== sig) {
+        warned = sig;
+        msg.textContent = "NOT SAVED YET. Big change: " + odd.join(", ") + " kg. If it is right, tap Save anyway.";
+        save.textContent = "Save anyway";
+        return;
+      }
+      save.disabled = true;
+      save.textContent = "Saving…";
+      try {
+        for (const [b, kg, input] of filled) {
+          await store.addEntry({ type: "weighed", section: "chickens", ring: true, colour: b.colour, number: b.number, group: b.group, kind: b.kind, w1: kg, date, note: "" });
+          input.value = ""; // saved: a retry after a failure must not save it twice
+        }
+        toast("Saved ✓");
+        render();
+      } catch (e) {
+        save.disabled = false;
+        save.textContent = "Save weights";
+        msg.textContent = "NOT ALL SAVED. The boxes still filled are not saved. " + e.message;
+      }
+    });
+    box.append(form);
+  } else {
+    box.append(el(`<div class="card sunk"><p>${owner ? "No birds yet. Add each bird below, once, when you put its ring on." : "No ringed birds yet. The owner adds them."}</p></div>`));
+  }
+
+  if (owner) box.append(ringAddCard(birds));
+  return box;
+}
+
+const grams = (kg) => (kg >= 0 ? "+" : "−") + Math.abs(Math.round(kg * 1000)) + " g";
+
+function ringAddCard(birds) {
+  const options = (rows, picked) => rows.map(([v, l]) => `<option value="${v}"${v === picked ? " selected" : ""}>${l}</option>`).join("");
+  const card = el(`<form class="card stack" novalidate><h3>Add a bird</h3>
+    <div class="field"><label for="ringG">Group</label><select class="input" id="ringG">${options(GROUPS, ringGroup)}</select></div>
+    <div class="field"><label for="ringSex">Male or female</label><select class="input" id="ringSex"><option value="">Choose…</option><option value="roosters">Male</option><option value="hens">Female</option></select></div>
+    <div class="field"><label for="ringC">Ring colour</label><select class="input" id="ringC">${options(Object.keys(RING_COLOURS).map((c) => [c, c[0].toUpperCase() + c.slice(1)]), RING_GROUP_COLOUR[ringGroup])}</select></div>
+    <div class="field"><label for="ringN">Number on the ring</label><input class="input" id="ringN" type="number" inputmode="numeric" min="1" step="1"></div>
+    <p class="hint" aria-live="polite"></p>
+    <button class="btn primary block" type="submit">Add bird</button></form>`);
+  const group = card.querySelector("#ringG"), colour = card.querySelector("#ringC"), msg = card.querySelector("p");
+  group.addEventListener("change", () => { colour.value = RING_GROUP_COLOUR[group.value]; });
+  card.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const kind = card.querySelector("#ringSex").value, number = Number(card.querySelector("#ringN").value);
+    if (!kind) { msg.textContent = "Please choose male or female."; return; }
+    if (!Number.isInteger(number) || number < 1) { msg.textContent = "Please write the number on the ring."; return; }
+    const bird = { group: group.value, kind, colour: colour.value, number };
+    const same = birds.find((b) => calc.ringKey(b) === calc.ringKey(bird));
+    if (same) { msg.textContent = ringName(bird) + " is already on the list, in group " + same.group + "."; return; }
+    const button = card.querySelector("button");
+    button.disabled = true;
+    try {
+      ringGroup = bird.group;
+      await store.addEntry({ type: "ringAdd", section: "chickens", ...bird, date: today(), note: "" });
+      toast(ringName(bird) + " added");
+      render();
+    } catch (e) {
+      button.disabled = false;
+      msg.textContent = e.message;
+    }
+  });
+  return card;
+}
+
+view("ringed", () => ringScreen());
+view("w/ringed", () => ringScreen());
 
 // Dec 3: "Put the eggs in the incubator" once the oldest saved egg is 6 days old or 40 eggs are saved.
 // The owner's home view saves what it knows (plan.setEggs); the worker's own entries from today are added on top.
@@ -468,6 +632,8 @@ async function entryWarning(e) {
   }
   if (e.type === "incubatorBatch" && Number(e.eggs) > Number(e.incubator)) return `The ${e.incubator} incubator holds ${e.incubator} eggs, not ${e.eggs}.`;
   if (e.type === "sold" && n) {
+    const birdKg = e.what === "rooster" ? (Number(e.weightKg) || 0) / n : 0;
+    if (birdKg > 6 || (birdKg > 0 && birdKg < 0.3)) return `That is ${calc.round2(birdKg)} kg for each chicken. Weight is the TOTAL for all ${n}. Is it right?`;
     const each = (Number(e.price) || 0) / n;
     const max = { rooster: 150, pigeon: 150, rabbit: 300, eggs: 5, figs: 100, tilapia: 100 }[e.what] || 500;
     if (each > max) return `That is ${money(each)} for each one. Price is the TOTAL for all ${n}. Is it right?`;
@@ -597,6 +763,17 @@ function formScreen(type) {
     msg.style.cssText = "color:#b00020;background:#fdecec;border:2px solid #d11;border-radius:10px;padding:10px 12px;font-weight:600;font-size:1.05em";
     msg.scrollIntoView({ behavior: "smooth", block: "center" });
   };
+  if (type === "sold") {
+    const perKg = el('<p class="hint" data-perkg></p>');
+    const show = () => {
+      const kg = Number((form.querySelector("#f_weightKg") || {}).value);
+      const price = Number((form.querySelector("#f_price") || {}).value);
+      perKg.textContent = kg > 0 && price > 0 ? "That is " + money(price / kg) + " per kg" : "";
+    };
+    form.addEventListener("input", show);
+    show();
+    form.append(perKg);
+  }
   form.append(msg, save);
 
   form.addEventListener("submit", async (ev) => {
@@ -620,6 +797,7 @@ function formScreen(type) {
       }
     }
     if (!dateInp.value) return showMsg("Please choose a date");
+    if (type === "sold" && data.what === "rooster" && !(data.weightKg > 0)) return showMsg("Please fill in the weight in kg");
     if (type === "moved") {
       const m = MOVES.find((x) => x[0] === data.move);
       if (m) { data.from = m[2]; data.to = m[3]; }
@@ -765,7 +943,7 @@ view("w/today", async () => {
     const todo = [];
     const groups = Object.entries(((secs.chickens || {}).groups) || {}).filter(([, g]) => Number(g.hens) > 0).map(([k]) => k).sort();
     for (const g of groups) if (!rows.some((e) => e.type === "eggs" && e.group === g && e.date === t)) todo.push(["#/w/add/eggs", "Eggs: group " + g]);
-    if (plan.roosterWeighDue && t >= plan.roosterWeighDue && !rows.some((e) => e.type === "weighed" && e.kind !== "hens")) todo.push(["#/w/add/weighed", "Weigh the 4 young roosters"]);
+    if (plan.roosterWeighDue && t >= plan.roosterWeighDue && !rows.some((e) => e.type === "weighed" && e.kind !== "hens")) todo.push((plan.birds || []).length ? ["#/w/ringed", "Weigh the ringed birds"] : ["#/w/add/weighed", "Weigh the 4 young roosters"]);
     if (plan.hensWeighDue && t >= plan.hensWeighDue && !rows.some((e) => e.type === "weighed" && e.kind === "hens")) todo.push(["#/w/add/weighed", "Weigh 3 or 4 hens"]);
     // Dec 12: stays until recorded, for each batch and group.
     let seen = [];
@@ -819,6 +997,7 @@ view("w/today", async () => {
   } else {
     for (const e of rows) box.append(entryCard(e, { canChange: Date.now() - new Date(e.at).getTime() < store.EDIT_WINDOW_MS }));
   }
+  box.append(el('<a class="btn block" href="#/w/ringed">Ringed birds: weigh each bird</a>'));
   const add = el('<button class="btn primary block" type="button">Add another entry</button>');
   add.addEventListener("click", () => { editing = null; location.hash = "#/w/add"; });
   box.append(add);
@@ -935,6 +1114,15 @@ view("home", async () => {
   rentCard.append(el('<a class="btn block" href="#/add/rentMoney">Add rent received</a>'));
   box.append(rentCard);
 
+  const cash = calc.workerCash({ entries: data.entries, ownerUid: me.uid });
+  const cashCard = el('<div class="card stack"><h3>Cash with worker</h3></div>');
+  const cashLines = [[cash.countedOn ? "Counted " + dayMonthYear(cash.countedOn) : "", cash.start], ["His sales", cash.sales], ["You gave him", cash.given], ["He bought", -cash.bought], ["Salary he kept", -cash.kept], ["He gave back", -cash.back]];
+  for (const [l, v] of cashLines) if (l && (v || l.startsWith("Counted"))) cashCard.append(el(`<div class="spread"><span class="hint">${l}</span><span>${money(v)}</span></div>`));
+  cashCard.append(el(`<div class="spread"><span>Should have now</span><span class="big-num">${money(cash.left)}</span></div>`));
+  if (!cash.countedOn) cashCard.append(el('<p class="hint">Not checked yet. Ask him what he has and tap "Count his cash".</p>'));
+  for (const [t, l] of [["cashCount", "Count his cash"], ["cashGiven", "I gave him money"], ["cashBack", "He gave me money"]]) cashCard.append(el(`<a class="btn block" href="#/add/${t}">${l}</a>`));
+  box.append(cashCard);
+
   // Backup card: always shows when the last Excel copy was made; red after 7 days or never.
   const days = daysSinceBackup(data.settings);
   const late = days === null || days >= 7;
@@ -992,14 +1180,16 @@ view("home", async () => {
   const feedAlerts = feedRates(data).filter((r) => r.ready && r.verdict && r.verdict !== "ok");
   const stock = feedStockRows(data);
   const lowStock = stock.filter((r) => r.days != null && r.days <= 7);
-  const sell = calc.sellAdvice({ trend: calc.weighTrend({ entries: data.entries, kind: "roosters" }) });
+  const sellGroups = calc.weighByGroup({ entries: data.entries, kind: "roosters" })
+    .filter((r) => calc.sellAdvice({ trend: r.trend, feedCost2w: growerCost2w(data), kgPrice: calc.chickenKgPrice(data.entries) }).verdict === "sell");
+  const sell = { verdict: sellGroups.length ? "sell" : null };
   if (alerts.length || due.length || feedAlerts.length || lowStock.length || sell.verdict === "sell") {
     const card = el('<div class="card"><div class="card-head"><h3>Alerts</h3></div><div class="stack" data-alerts></div></div>');
     for (const r of lowStock) {
       card.querySelector("[data-alerts]").append(el(`<p><span class="badge drop">Buy feed</span> ${FEED_NAME[r.feed]}: ${r.bags} bag${r.bags === 1 ? "" : "s"} left, about ${r.days} days. Buy by ${dayMonthYear(r.buyBy)}.</p>`));
     }
     if (sell.verdict === "sell") {
-      card.querySelector("[data-alerts]").append(el('<p><span class="badge drop">Sell</span> The young roosters gain under 100 g in 2 weeks. <a href="#/section/chicks">see why</a></p>'));
+      card.querySelector("[data-alerts]").append(el('<p><span class="badge drop">Sell</span> The young roosters' + sellGroups.map((r) => r.group).filter(Boolean).map((g) => " in group " + g).join(",") + ' now add less than their feed is worth. <a href="#/section/chicks">see why</a></p>'));
     }
     for (const r of feedAlerts) {
       card.querySelector("[data-alerts]").append(el(
@@ -1015,7 +1205,7 @@ view("home", async () => {
     }
     for (const a of alerts.slice(0, 6)) {
       card.querySelector("[data-alerts]").append(el(
-        `<p><span class="badge drop">Below minimum</span> ${a.entry.count} ${a.entry.what} at ${money(a.each)} each, minimum ${money(a.minimum)} (${dayMonthYear(a.entry.date)})</p>`
+        `<p><span class="badge drop">Below minimum</span> ${a.entry.count} ${a.kind === "rooster" ? "chicken" : a.entry.what} at ${money(a.each)} ${a.byKg ? "per kg" : "each"}, minimum ${money(a.minimum)} (${dayMonthYear(a.entry.date)})</p>`
       ));
     }
     box.append(card);
@@ -1040,7 +1230,7 @@ view("home", async () => {
   }
 
   const more = el('<div class="card stack"><h3>More</h3></div>');
-  for (const [href, label] of [["#/incubators", "Incubators and batches"], ["#/ducks", "Ducks planning"], ["#/summary", "Monthly summary"], ["#/salary", "Salary"]]) {
+  for (const [href, label] of [["#/ringed", "Ringed birds: weight of each bird"], ["#/incubators", "Incubators and batches"], ["#/ducks", "Ducks planning"], ["#/summary", "Monthly summary"], ["#/salary", "Salary"]]) {
     more.append(el(`<a class="btn block" href="${href}">${label}</a>`));
   }
   box.append(more);
@@ -1116,7 +1306,8 @@ function savePlanForWorker(data) {
     .map((s) => ({ date: s.date, title: s.label + ": eggs set " + dayMonthYear(d), setDate: d, day: s.day })));
   const feed = calc.feedChanges(data.entries, data.settings);
   const left = calc.eggsLeftToCandle(data.entries);
-  const plan = { left, roosterWeighDue: rw ? addDays(rw, 14) : "", hensWeighDue: hw ? addDays(hw, 30) : "", candle, setEggs, inNow, steps, feed,
+  const birds = calc.ringBirds(data.entries).map(({ colour, number, group, kind, last }) => ({ colour, number, group, kind, last }));
+  const plan = { birds, left, roosterWeighDue: rw ? addDays(rw, 14) : "", hensWeighDue: hw ? addDays(hw, 30) : "", candle, setEggs, inNow, steps, feed,
     ticks: data.entries.filter((e) => e.type === "jobDone").sort((a, b) => String(a.at).localeCompare(String(b.at))).map((e) => e.id).slice(-40) };
   if (JSON.stringify(plan) === JSON.stringify((data.baseSections || {})._plan || null)) return;
   store.saveSections({ _plan: plan }).catch(() => {});
@@ -1144,39 +1335,45 @@ function growerCost2w(data) {
 }
 
 function sellCard(data) {
-  const trend = calc.weighTrend({ entries: data.entries, kind: "roosters" });
   const card = el('<div class="card stack"><h3>Sell now or keep growing?</h3></div>');
-  if (!trend.last) {
-    card.append(el('<p class="hint">Weigh 4 young roosters every 2 weeks (Add entry → Weighed birds). After 2 weigh-ins the app tells you when to sell.</p>'));
+  const groups = calc.weighByGroup({ entries: data.entries, kind: "roosters" });
+  if (!groups.length) {
+    card.append(el('<p class="hint">Weigh 4 young roosters of each group every 2 weeks (Add entry → Weighed birds). After 2 weigh-ins the app tells you when to sell.</p>'));
     return card;
   }
-  const adv = calc.sellAdvice({ trend, feedCost2w: growerCost2w(data) });
-  card.append(el(`<p>Last weigh-in ${dayMonthYear(trend.last.date)}: <strong>${trend.last.avg} kg</strong> on average (${trend.last.n} birds)</p>`));
-  if (!adv.verdict) {
-    card.append(el('<p class="hint">One more weigh-in, at least a week later, and the app can compare.</p>'));
-    return card;
+  const feedCost2w = growerCost2w(data);
+  const kgPrice = calc.chickenKgPrice(data.entries);
+  for (const { group, trend } of groups) {
+    const adv = calc.sellAdvice({ trend, feedCost2w, kgPrice });
+    card.append(el(`<p>${group ? "Group " + group + " · " : ""}${dayMonthYear(trend.last.date)}: <strong>${trend.last.avg} kg</strong> on average (${trend.last.n} birds)</p>`));
+    if (!adv.verdict) {
+      card.append(el('<p class="hint">One more weigh-in, at least a week later, and the app can compare.</p>'));
+      continue;
+    }
+    const g = Math.round(adv.gain14 * 1000);
+    const row = el(`<div class="spread"><span>Growing ${g >= 0 ? "+" : ""}${g} g in 2 weeks</span></div>`);
+    row.append(el(`<span class="badge ${adv.verdict === "sell" ? "drop" : "keep"}">${adv.verdict === "sell" ? "Sell now" : "Keep growing"}</span>`));
+    card.append(row, el(`<p class="hint">${adv.verdict === "sell"
+      ? "The weight they add in 2 weeks is now worth less than the feed."
+      : "Still growing well: 2 more weeks add real size."}${adv.feedCost2w ? " 2 more weeks of grower feed cost about " + money(adv.feedCost2w) + " a bird." : ""}</p>`));
   }
-  const g = Math.round(adv.gain14 * 1000);
-  const row = el(`<div class="spread"><span>Growing ${g >= 0 ? "+" : ""}${g} g in 2 weeks</span></div>`);
-  row.append(el(`<span class="badge ${adv.verdict === "sell" ? "drop" : "keep"}">${adv.verdict === "sell" ? "Sell now" : "Keep growing"}</span>`));
-  card.append(row, el(`<p class="hint">${adv.verdict === "sell"
-    ? "They gain less than 100 g in 2 weeks: the feed now costs more than they add, and your buyer pays by eye, not by weight."
-    : "Still growing well: 2 more weeks add real size."}${adv.feedCost2w ? " 2 more weeks of grower feed cost about " + money(adv.feedCost2w) + " a bird." : ""}</p>`));
   return card;
 }
 
 function hensCard(data) {
-  const trend = calc.weighTrend({ entries: data.entries, kind: "hens" });
   const card = el('<div class="card stack"><h3>Hens\' weight</h3></div>');
-  if (!trend.last) {
-    card.append(el('<p class="hint">Once a month, weigh 3–4 hens (Add entry → Weighed birds → Hens). Most mixed hens are 1.6–2.0 kg.</p>'));
+  const groups = calc.weighByGroup({ entries: data.entries, kind: "hens" });
+  if (!groups.length) {
+    card.append(el('<p class="hint">Once a month, weigh 3–4 hens of each group (Add entry → Weighed birds → Female). Most mixed hens are 1.6–2.0 kg.</p>'));
     return card;
   }
-  const adv = calc.hensAdvice(trend);
-  const change = trend.gain14 != null ? ` · ${trend.gain14 >= 0 ? "+" : ""}${Math.round(trend.gain14 * 1000)} g per 2 weeks` : "";
-  const row = el(`<div class="spread"><span>${dayMonthYear(trend.last.date)}: <strong>${trend.last.avg} kg</strong>${change}</span></div>`);
-  row.append(el(`<span class="badge ${adv.verdict === "ok" ? "keep" : "watch"}">${adv.verdict === "ok" ? "OK" : adv.verdict === "light" ? "Light" : "Losing"}</span>`));
-  card.append(row, el(`<p class="hint">${adv.verdict === "ok" ? "Good weight. Keep the same feed." : "Give about 10% more layer feed for 2 weeks, check the water, then weigh again."}</p>`));
+  for (const { group, trend } of groups) {
+    const adv = calc.hensAdvice(trend);
+    const change = trend.gain14 != null ? ` · ${trend.gain14 >= 0 ? "+" : ""}${Math.round(trend.gain14 * 1000)} g per 2 weeks` : "";
+    const row = el(`<div class="spread"><span>${group ? "Group " + group + " · " : ""}${dayMonthYear(trend.last.date)}: <strong>${trend.last.avg} kg</strong>${change}</span></div>`);
+    row.append(el(`<span class="badge ${adv.verdict === "ok" ? "keep" : "watch"}">${adv.verdict === "ok" ? "OK" : adv.verdict === "light" ? "Light" : "Losing"}</span>`));
+    card.append(row, el(`<p class="hint">${adv.verdict === "ok" ? "Good weight. Keep the same feed." : "Give about 10% more layer feed for 2 weeks, check the water, then weigh again."}</p>`));
+  }
   return card;
 }
 
@@ -1254,7 +1451,11 @@ view("section", async (id) => {
   const suggested = calc.suggestedPrice({ cost: s.costPerUnit, marginPct: margin });
   const lpKey = id === "pigeons" ? "pigeon" : "rooster";
   const lp = (data.settings.localPrices || {})[lpKey] || { low: 0, high: 0 };
-  const check = s.mainKind === lpKey && s.costPerUnit && (lp.high || lp.low) ? calc.localPriceCheck({ cost: s.costPerUnit, low: lp.low, high: lp.high }) : null;
+  // Chickens are sold by weight: show cost and prices per kg once a weight is known.
+  const birdKg = id === "chicks" && s.costByKind.rooster ? calc.chickenKg(data.entries) : 0;
+  const kgCost = birdKg ? calc.round2(s.costByKind.rooster / birdKg) : 0;
+  const unitCost = kgCost || s.costPerUnit;
+  const check = (kgCost || s.mainKind === lpKey) && unitCost && (lp.high || lp.low) && (lpKey === "pigeon" || kgCost) ? calc.localPriceCheck({ cost: unitCost, low: lp.low, high: lp.high }) : null;
   const KIND_LABEL = { eggs: "egg", figs: "kg", rooster: "rooster", pigeon: "pigeon", rabbit: "rabbit", tilapia: "fish", bird: "bird" };
   const kindLabel = KIND_LABEL[s.mainKind] || s.mainKind;
 
@@ -1268,7 +1469,11 @@ view("section", async (id) => {
   line("Home value", money(month.home));
   line("Total benefit", money(month.benefit));
   nums.append(el("<h3>Per unit</h3>"));
-  if (s.mainKind === "eggs") {
+  if (kgCost) {
+    line("Don't sell below", money(kgCost) + " per kg");
+    line("Suggested price", money(calc.suggestedPrice({ cost: kgCost, marginPct: margin })) + " per kg");
+    line("One chicken weighs about", birdKg + " kg");
+  } else if (s.mainKind === "eggs") {
     line("Cost per egg (for home use and incubator eggs)", s.costPerUnit ? money(s.costPerUnit) : "no eggs yet");
   } else {
     line("Don't sell below", s.costPerUnit ? money(s.costPerUnit) + " per " + kindLabel : "no units yet");
@@ -1321,7 +1526,7 @@ view("section", async (id) => {
     const card = el('<div class="card stack"><h3>Pigeons this year</h3></div>');
     card.append(el(`<p class="hint">Costs so far: ${money(ps.costs)}</p>`));
     card.append(el(`<p class="hint">Sales this year: ${money(ps.sales)}</p>`));
-    card.append(el(`<p class="hint">Floor price per flying pigeon: ${ps.floorPrice ? money(ps.floorPrice) : "add the flying count in Settings → Correct the animal counts"}</p>`));
+    card.append(el(`<p class="hint">Floor price per flying pigeon (last 12 months): ${ps.floorPrice ? money(ps.floorPrice) : "add the flying count in Settings → Correct the animal counts"}</p>`));
     box.append(card);
   }
   return box;
@@ -1461,7 +1666,7 @@ view("settings", async () => {
     ], "Labour"],
     ["Figs work by season", [["splits.labourFigsNormal", "Figs % in normal months (only watering)"]]],
     ["Margins %", [["margins.figs", "Figs"], ["margins.liveAnimals", "Live animals"]]],
-    ["Local prices (AED)", [["localPrices.rooster.low", "Rooster low"], ["localPrices.rooster.high", "Rooster high"], ["localPrices.pigeon.low", "Pigeon low"], ["localPrices.pigeon.high", "Pigeon high"]]],
+    ["Local prices (AED)", [["localPrices.rooster.low", "Chicken per kg, low"], ["localPrices.rooster.high", "Chicken per kg, high"], ["localPrices.pigeon.low", "Pigeon low"], ["localPrices.pigeon.high", "Pigeon high"]]],
     ["Shop prices for home use", [["shopPrices.egg", "One egg"], ["shopPrices.figKg", "Fig per kg"], ["shopPrices.chicken", "One chicken"], ["shopPrices.pigeon", "One pigeon"], ["shopPrices.rabbit", "One rabbit"], ["shopPrices.tilapiaKg", "Tilapia per kg"]]],
     ["Feed bag weights (kg)", [["feedWeights.starter", "Starter"], ["feedWeights.grower", "Grower"], ["feedWeights.layer", "Layer"]]],
     ["Money and ages", [["salary", "Salary per month"], ["stageAges.starterWeeks", "Starter stage (weeks)"], ["stageAges.growerWeeks", "Grower stage (weeks)"]]],
@@ -1576,6 +1781,15 @@ Object.assign(FORMS, {
     { k: "kind", l: "Which bill", t: "select", req: true, opts: [["electricity", "Electricity"], ["ro", "RO machine"], ["other", "Other"]] },
     { k: "amount", l: "Amount", t: "number", step: "0.01", req: true },
   ] },
+  cashGiven: { title: "Money given to the worker", icon: "coin", section: "cash", fields: [
+    { k: "amount", l: "How much you gave", t: "number", step: "0.01", req: true },
+  ] },
+  cashBack: { title: "Money the worker gave back", icon: "coin", section: "cash", fields: [
+    { k: "amount", l: "How much you got back", t: "number", step: "0.01", req: true },
+  ] },
+  cashCount: { title: "Counted the worker's cash", icon: "coin", section: "cash", fields: [
+    { k: "amount", l: "Farm money he has now", t: "number", step: "0.01", req: true },
+  ] },
   salaryPaid: { title: "Salary paid", icon: "coin", section: "farm", fields: [
     { k: "amount", l: "Amount paid", t: "number", step: "0.01", req: true },
     { k: "paidFrom", l: "Paid from", t: "seg", opts: [["own", "My own money"], ["rent", "Rent money"]], req: true },
@@ -1675,8 +1889,8 @@ view("setup", async () => {
 
   form.append(el("<h3>Money</h3>"));
   addNum(set, "salary", "Salary per month", "0.01");
-  addNum(set, "localPrices.rooster.low", "Roosters sell for, low", "0.01");
-  addNum(set, "localPrices.rooster.high", "Roosters sell for, high", "0.01");
+  addNum(set, "localPrices.rooster.low", "Chicken sells for per kg, low", "0.01");
+  addNum(set, "localPrices.rooster.high", "Chicken sells for per kg, high", "0.01");
   addNum(set, "shopPrices.egg", "One egg costs this much at the shop", "0.01");
   addNum(set, "shopPrices.figKg", "Figs per kg at the shop", "0.01");
 
