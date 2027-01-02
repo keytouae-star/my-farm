@@ -54,13 +54,17 @@ export function feedRate({ entries = [], feed, bagKg = 0, heads = 0 }) {
 }
 
 // Nov 25: weigh-ins. "weighed" entries hold up to 4 birds (w1..w4, kg); kind "hens" or roosters (default).
-export function weighTrend({ entries = [], kind = "roosters" }) {
-  const rows = entries
-    .filter((e) => e.type === "weighed" && (e.kind === "hens" ? "hens" : "roosters") === kind)
-    .map((e) => {
-      const ws = [e.w1, e.w2, e.w3, e.w4].map(Number).filter((x) => x > 0);
-      return { date: String(e.date).slice(0, 10), avg: ws.length ? ws.reduce((a, b) => a + b, 0) / ws.length : 0, n: ws.length };
-    })
+export function weighTrend({ entries = [], kind = "roosters", group }) {
+  // Ringed birds are saved one entry each, so all weights of one day make one weigh-in.
+  const byDate = {};
+  for (const e of entries) {
+    if (e.type !== "weighed" || (e.kind === "hens" ? "hens" : "roosters") !== kind) continue;
+    if (group !== undefined && (e.group || "") !== group) continue;
+    const day = String(e.date).slice(0, 10);
+    (byDate[day] = byDate[day] || []).push(...[e.w1, e.w2, e.w3, e.w4].map(Number).filter((x) => x > 0));
+  }
+  const rows = Object.entries(byDate)
+    .map(([date, ws]) => ({ date, avg: ws.length ? ws.reduce((a, b) => a + b, 0) / ws.length : 0, n: ws.length }))
     .filter((r) => r.n)
     .sort((a, b) => (a.date < b.date ? -1 : 1));
   const last = rows[rows.length - 1] || null;
@@ -71,10 +75,61 @@ export function weighTrend({ entries = [], kind = "roosters" }) {
   return { rows, last: last && { ...last, avg: round2(last.avg) }, prev: prev && { ...prev, avg: round2(prev.avg) }, gain14 };
 }
 
+// Jan 1: ringed birds. A bird is its ring (colour + number). "ringAdd" starts it, "ringOut" ends it,
+// and a "weighed" entry with the same ring in between is its weight. A ring used again starts fresh.
+export const ringKey = (e) => e.colour + "|" + Number(e.number);
+export function ringBirds(entries = []) {
+  const birds = new Map();
+  const ms = (e) => Number(e.atMs) || 0;
+  for (const e of [...entries].sort((a, b) => ms(a) - ms(b))) {
+    if (e.type === "ringAdd") birds.set(ringKey(e), { colour: e.colour, number: Number(e.number), group: e.group, kind: e.kind, days: new Map() });
+    else if (e.type === "ringOut") birds.delete(ringKey(e));
+    else if (e.type === "weighed" && e.ring && Number(e.w1) > 0) {
+      const b = birds.get(ringKey(e));
+      if (b) b.days.set(String(e.date).slice(0, 10), Number(e.w1)); // weighed twice a day: the later one
+    }
+  }
+  return [...birds.values()].map(({ days, ...b }) => {
+    const ws = [...days].map(([date, kg]) => ({ date, kg })).sort((x, y) => (x.date < y.date ? -1 : 1));
+    const last = ws[ws.length - 1] || null, prev = ws[ws.length - 2] || null;
+    return { ...b, last, prev, change: prev ? round2(last.kg - prev.kg) : null };
+  }).sort((a, b) => String(a.group).localeCompare(String(b.group)) || a.colour.localeCompare(b.colour) || a.number - b.number);
+}
+
+// Dec 31: chickens are sold by weight. Kg of one bird: from the sales, else the last young-rooster weigh-in.
+export function chickenKg(entries = []) {
+  let kg = 0, n = 0;
+  for (const e of entries) {
+    if (e.type === "sold" && e.what === "rooster" && Number(e.weightKg) > 0 && Number(e.count) > 0) { kg += Number(e.weightKg); n += Number(e.count); }
+  }
+  if (n) return round2(kg / n);
+  const t = weighTrend({ entries, kind: "roosters" });
+  return t.last ? t.last.avg : 0;
+}
+
+// Price per kg of the latest chicken sale that has a weight.
+export function chickenKgPrice(entries = []) {
+  const last = entries
+    .filter((e) => e.type === "sold" && e.what === "rooster" && Number(e.weightKg) > 0 && Number(e.price) > 0)
+    .sort((a, b) => (String(a.date) < String(b.date) ? -1 : 1)).pop();
+  return last ? round2(Number(last.price) / Number(last.weightKg)) : 0;
+}
+
+// Dec 31: weigh-ins are by group, so a group is only compared with itself.
+// Old weigh-ins without a group are shown only until the first one with a group.
+export function weighByGroup({ entries = [], kind = "roosters" }) {
+  const found = [...new Set(entries
+    .filter((e) => e.type === "weighed" && (e.kind === "hens" ? "hens" : "roosters") === kind)
+    .map((e) => e.group || ""))].sort();
+  const named = found.filter(Boolean);
+  return (named.length ? named : found).map((group) => ({ group, trend: weighTrend({ entries, kind, group }) })).filter((r) => r.trend.last);
+}
+
 // Growing males: sell when they gain under ~100 g in 2 weeks (feed then costs more than they add).
-export function sellAdvice({ trend, feedCost2w = 0 }) {
+export function sellAdvice({ trend, feedCost2w = 0, kgPrice = 0 }) {
   if (!trend || trend.gain14 == null) return { verdict: null };
-  const verdict = trend.gain14 < 0.1 ? "sell" : "keep";
+  // Sold by weight: keep them while the added weight is worth more than the feed.
+  const verdict = (kgPrice && feedCost2w ? trend.gain14 * kgPrice <= feedCost2w : trend.gain14 < 0.1) ? "sell" : "keep";
   return { verdict, gain14: trend.gain14, feedCost2w: round2(feedCost2w) };
 }
 
@@ -395,6 +450,26 @@ export function rentStats({ entries = [], today, rent = RENT }) {
   };
 }
 
+// Jan 1: farm cash the worker should be holding. A "cashCount" starts again from what he really has.
+// In: sales he saved, money the owner gave him. Out: what he bought, salary he kept, money he gave back.
+// The owner's own sales and purchases never touch his cash.
+export function workerCash({ entries = [], ownerUid }) {
+  const count = entries.filter((e) => e.type === "cashCount")
+    .sort((a, b) => (Number(a.atMs) || 0) - (Number(b.atMs) || 0)).pop() || null;
+  const r = { start: count ? Number(count.amount) || 0 : 0, countedOn: count ? count.date : "", sales: 0, given: 0, bought: 0, kept: 0, back: 0 };
+  for (const e of entries) {
+    if (count && !((Number(e.atMs) || 0) > (Number(count.atMs) || 0))) continue;
+    const his = e.by !== ownerUid;
+    if (e.type === "sold" && his) r.sales += Number(e.price) || 0;
+    if (e.type === "bought" && his) r.bought += Number(e.price) || 0;
+    if (e.type === "cashGiven") r.given += Number(e.amount) || 0;
+    if (e.type === "salaryFromSales") r.kept += Number(e.amount) || 0;
+    if (e.type === "cashBack") r.back += Number(e.amount) || 0;
+  }
+  r.left = round2(r.start + r.sales + r.given - r.bought - r.kept - r.back);
+  return r;
+}
+
 // PLAN §5: "based on N weeks of entries" = whole weeks since the section's first entry.
 export function weeksBasedOn(firstDate, now = new Date()) {
   if (!firstDate) return 0;
@@ -430,9 +505,9 @@ export function goalSteps({ monthCash = 0, profitToDate = 0, startBehind = 0, to
 }
 
 // PLAN §5 and §6: one section's numbers for a period, from its entries.
-export function sectionStats({ entries = [], section, settings = {}, shopPrices = {}, counts = null }) {
+export function sectionStats({ entries = [], section, settings = {}, shopPrices = {}, counts = null, now = new Date() }) {
   const rows = entries.filter((e) => (e.section || "farm") === section);
-  const realRows = rows.filter((e) => e.type !== "share" && e.type !== "countFix");
+  const realRows = rows.filter((e) => e.type !== "share" && !["countFix", "ringAdd", "ringOut"].includes(e.type));
   let sales = 0, costs = 0, home = 0, died = 0, eggs = 0;
   const byKind = {};
   const bump = (kind, n) => { byKind[kind] = (byKind[kind] || 0) + (Number(n) || 0); };
@@ -475,7 +550,7 @@ export function sectionStats({ entries = [], section, settings = {}, shopPrices 
   let perUnit = mainKind ? costByKind[mainKind] : 0;
   // Pigeons are priced per flying bird (PLAN §5), never per bird that happened to die.
   if (section === "pigeons") {
-    perUnit = pigeonStats({ entries: rows, counts: counts || {} }).floorPrice;
+    perUnit = pigeonStats({ entries: rows, counts: counts || {}, now }).floorPrice;
     delete costByKind.pigeons;
     costByKind.pigeon = perUnit;
     priceKind = "pigeon";
@@ -494,6 +569,7 @@ export function sectionStats({ entries = [], section, settings = {}, shopPrices 
 // PLAN §7 / §6 screen 1: a sale under the section's "don't sell below" figure for that product.
 export function salesBelowMinimum({ entries = [], stats = [] }) {
   const out = [];
+  const birdKg = chickenKg(entries);
   for (const e of entries) {
     if (e.type !== "sold" || !e.count) continue;
     const kind = e.what || "bird";
@@ -501,8 +577,10 @@ export function salesBelowMinimum({ entries = [], stats = [] }) {
     const s = stats.find((x) => x.section === (e.section || "farm"));
     const minimum = s && s.costByKind ? s.costByKind[kind] || 0 : 0;
     if (!minimum) continue;
-    const each = round2((Number(e.price) || 0) / Number(e.count));
-    if (each < minimum) out.push({ entry: e, each, minimum, section: s.section, kind });
+    const byKg = kind === "rooster" && Number(e.weightKg) > 0 && birdKg > 0;
+    const each = round2((Number(e.price) || 0) / Number(byKg ? e.weightKg : e.count));
+    const floor = byKg ? round2(minimum / birdKg) : minimum;
+    if (each < floor) out.push({ entry: e, each, minimum: floor, section: s.section, kind, byKg });
   }
   return out;
 }
@@ -579,16 +657,21 @@ export function batchStats({ batch = {}, entries = [], costPerEgg = 0, incubator
 
 // PLAN §5: pigeons — costs so far this year against the December sales, and the floor price.
 // Give it the allocated entries (allocateShared) so the shared feed, salary and water count too.
-export function pigeonStats({ entries = [], counts = {}, year = new Date().getFullYear() }) {
+export function pigeonStats({ entries = [], counts = {}, now = new Date(), year = now.getFullYear() }) {
   const rows = entries.filter((e) => e.section === "pigeons" && (e.date || "").startsWith(String(year)));
   const costs = rows.filter((e) => ["bought", "bill", "health", "share"].includes(e.type)).reduce((a, e) => a + (Number(e.price ?? e.amount ?? e.cost) || 0), 0);
   const sales = rows.filter((e) => e.type === "sold").reduce((a, e) => a + (Number(e.price) || 0), 0);
   const flying = Number(counts.flying) || 0;
-  // Birds already sold or eaten this year still carry their share of the year's costs.
-  const gone = rows.filter((e) => (e.type === "sold" || e.type === "home") && e.what === "pigeon")
+  // Jan 1: the floor price uses the last 12 months, so it does not drop to nothing every January.
+  const end = now.getFullYear() > year ? new Date(year, 11, 31) : now;
+  const from = new Date(end.getTime() - 365 * 86400000).toISOString().slice(0, 10);
+  const lastYear = entries.filter((e) => e.section === "pigeons" && (e.date || "") > from);
+  const yearCosts = lastYear.filter((e) => ["bought", "bill", "health", "share"].includes(e.type)).reduce((a, e) => a + (Number(e.price ?? e.amount ?? e.cost) || 0), 0);
+  // Birds already sold or eaten in that time still carry their share of the costs.
+  const gone = lastYear.filter((e) => (e.type === "sold" || e.type === "home") && e.what === "pigeon")
     .reduce((a, e) => a + (Number(e.count) || 0), 0);
   const birds = flying + gone;
-  return { costs: round2(costs), sales: round2(sales), flying, floorPrice: birds ? round2(costs / birds) : 0 };
+  return { costs: round2(costs), sales: round2(sales), flying, floorPrice: birds ? round2(yearCosts / birds) : 0 };
 }
 
 // PLAN §6 screen 6: what a number of ducks would cost to buy and to keep.
